@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con bus de hardware, 64/128 bits, FPU básica, cargas no alineadas, traps y MOVF/MOVT.
+// Núcleo del Emotion Engine (MIPS R5900) con bus de hardware, 64/128 bits, FPU básica, cargas no alineadas, traps, MOVF/MOVT y SDC1.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v7 (LWL/LWR/SWL/SWR + Traps + MOVF/MOVT)';
+const R5900_VERSION = 'R5900 v8 (LWL/LWR/SWL/SWR + Traps + MOVF/MOVT + SDC1)';
 
 class R5900 {
   constructor() {
@@ -262,6 +262,16 @@ class R5900 {
         const buf = new ArrayBuffer(4);
         new DataView(buf).setFloat32(0, this.fpr[rt], true);
         this.write32(a + simm, new DataView(buf).getUint32(0, true));
+        break;
+      }
+      case 0x3A: { // SDC1
+        const addr = (a + simm) | 0;
+        const buf = new ArrayBuffer(8);
+        const view = new DataView(buf);
+        view.setFloat32(0, this.fpr[rt], true);
+        view.setFloat32(4, this.fpr[(rt + 1) & 31], true);
+        this.write32(addr, view.getInt32(0, true));
+        this.write32(addr + 4, view.getInt32(4, true));
         break;
       }
       case 0x3F: this.write64(a + simm, this.get64(rt)); break;
