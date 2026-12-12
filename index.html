@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emulador de PS2 desde cero</title>
+<style>
+  :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px 20px 48px; background:var(--bg); color:var(--text); font:16px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: clamp(1.7rem, 5vw, 2.5rem); font-weight: 300; letter-spacing: -0.02em; margin: 0 0 8px; }
+  p { color: var(--muted); margin: 0 0 18px; max-width: 60ch; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
+  .btn { min-height:44px; padding:0 16px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#0a1024; }
+  .btn:focus-within, .btn:focus-visible { outline:3px solid #fff; outline-offset:2px; }
+  pre { margin:0 0 16px; padding:14px; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow-x:auto; font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
+  #out { min-height:120px; max-height:300px; overflow:auto; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Emulador de PS2 desde cero</h1>
+  <p>Hito 1: núcleo de la CPU (R5900) y cargador de ELF. Todavía no muestra gráficos ni usa BIOS: el siguiente paso es emular el kernel por software.</p>
+
+  <div class="row">
+    <button class="btn primary" id="test" type="button">Programa de prueba</button>
+    <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
+    <button class="btn" id="step" type="button">Paso</button>
+    <button class="btn" id="run" type="button">Ejecutar</button>
+    <button class="btn" id="reset" type="button">Reiniciar</button>
+  </div>
+
+  <pre id="regs"></pre>
+  <pre id="out"></pre>
+</div>
+
+<script src="r5900.js"></script>
+<script>
+  const cpu = new R5900();
+  const $ = (id) => document.getElementById(id);
+  const log = (t) => { $('out').textContent += t + '\n'; $('out').scrollTop = 1e9; };
+  let reload = null;
+
+  // Gancho de prueba para SYSCALL. Estos números (v1 = 0 y 1) son solo de este test, NO son los de la PS2 real.
+  cpu.syscall = (c) => {
+    const n = c.get(3);
+    if (n === 0) { c.halted = true; log('[syscall 0] fin del programa'); }
+    else if (n === 1) log('[syscall 1] a0 = ' + c.get(4));
+    else throw new Error('Syscall sin implementar: v1 = ' + n + ' (aquí empieza el HLE del kernel)');
+  };
+
+  function show() {
+    let s = 'pc ' + hex(cpu.pc) + '   hi ' + hex(cpu.hi) + '   lo ' + hex(cpu.lo) + '   pasos ' + cpu.steps + (cpu.halted ? '   [detenido]' : '') + '\n';
+    for (let i = 0; i < 32; i++) s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
+    $('regs').textContent = s;
+  }
+
+  function guard(fn) {
+    try { if (cpu.halted) log('El programa ya terminó. Pulsa Reiniciar.'); else fn(); }
+    catch (e) { log('ERROR: ' + e.message); cpu.halted = true; }
+    show();
+  }
+
+  // Mini ensamblador para el programa de prueba: suma 1..10 con un bucle y una ranura de retardo.
+  const R = (rs, rt, rd, sh, fn) => ((rs << 21) | (rt << 16) | (rd << 11) | (sh << 6) | fn) >>> 0;
+  const I = (op, rs, rt, imm) => ((op << 26) | (rs << 21) | (rt << 16) | (imm & 0xFFFF)) >>> 0;
+  function loadTest() {
+    const prog = [
+      I(9, 0, 8, 0),        // addiu $t0, $zero, 0     suma
+      I(9, 0, 9, 1),        // addiu $t1, $zero, 1     i
+      I(9, 0, 10, 11),      // addiu $t2, $zero, 11    límite
+      R(8, 9, 8, 0, 0x21),  // loop: addu $t0, $t0, $t1
+      I(9, 9, 9, 1),        // addiu $t1, $t1, 1
+      I(5, 9, 10, -4),      // bne $t1, $t2, loop
+      0,                    // nop (ranura de retardo)
+      R(8, 0, 4, 0, 0x21),  // addu $a0, $t0, $zero
+      I(9, 0, 3, 1),        // addiu $v1, $zero, 1     (imprimir a0)
+      R(0, 0, 0, 0, 0x0C),  // syscall
+      I(9, 0, 3, 0),        // addiu $v1, $zero, 0     (terminar)
+      R(0, 0, 0, 0, 0x0C),  // syscall
+    ];
+    cpu.ram.fill(0);
+    prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
+    cpu.reset(0x00100000);
+    log('Programa de prueba cargado en 0x00100000. Resultado esperado: a0 = 55.');
+  }
+
+  $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
+  $('reset').onclick = () => { if (reload) { $('out').textContent = ''; reload(); } show(); };
+  $('step').onclick = () => guard(() => cpu.step());
+  $('run').onclick = () => guard(() => {
+    const n0 = cpu.steps;
+    cpu.run(1000000);
+    log(cpu.halted ? 'Detenido tras ' + (cpu.steps - n0) + ' pasos.' : 'Límite de 1.000.000 de pasos alcanzado.');
+  });
+  $('elf').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const buf = await f.arrayBuffer();
+    reload = () => { loadELF(cpu, buf); };
+    $('out').textContent = '';
+    try { const entry = loadELF(cpu, buf); log(f.name + ' cargado. Entrada: 0x' + hex(entry)); }
+    catch (err) { log('ERROR: ' + err.message); }
+    show();
+    e.target.value = '';
+  };
+  show();
+</script>
+</body>
+</html>
