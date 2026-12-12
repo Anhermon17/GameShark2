@@ -39,6 +39,8 @@ class PS2Hardware {
     this.gifState = null;
     this.touchButtons = new Set();
     this.keysDown = new Set();
+    this.lastKeyLabel = '';
+    this._onInputChange = null;
     this._bindKeyboard();
     this.clearScreen('#050814');
   }
@@ -46,8 +48,24 @@ class PS2Hardware {
   _bindKeyboard() {
     if (typeof window === 'undefined' || this._kbBound) return;
     this._kbBound = true;
-    window.addEventListener('keydown', (e) => this.keysDown.add(e.code));
-    window.addEventListener('keyup', (e) => this.keysDown.delete(e.code));
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code) this.keysDown.add(e.code);
+      if (e.key) this.keysDown.add(e.key.toLowerCase());
+      this.lastKeyLabel = e.key || e.code || '';
+      if (this._onInputChange) this._onInputChange();
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code) this.keysDown.delete(e.code);
+      if (e.key) this.keysDown.delete(e.key.toLowerCase());
+      if (this._onInputChange) this._onInputChange();
+    });
+
+    window.addEventListener('blur', () => {
+      this.keysDown.clear();
+      if (this._onInputChange) this._onInputChange();
+    });
   }
 
   // Máscara de 16 bits activa en bajo (0 = pulsado, 1 = suelto)
@@ -67,14 +85,16 @@ class PS2Hardware {
     if (t.has('START')) pressed |= (1 << 3);
 
     const k = this.keysDown;
-    if (k.has('ArrowUp') || k.has('KeyW')) pressed |= (1 << 4);
-    if (k.has('ArrowRight') || k.has('KeyD')) pressed |= (1 << 5);
-    if (k.has('ArrowDown') || k.has('KeyS')) pressed |= (1 << 6);
-    if (k.has('ArrowLeft') || k.has('KeyA')) pressed |= (1 << 7);
-    if (k.has('KeyX') || k.has('Space')) pressed |= (1 << 14);
-    if (k.has('KeyZ') || k.has('Enter')) pressed |= (1 << 13);
-    if (k.has('ShiftLeft') || k.has('ShiftRight')) pressed |= (1 << 0);
-    if (k.has('Escape') || k.has('KeyP')) pressed |= (1 << 3);
+    if (k.has('ArrowUp') || k.has('KeyW') || k.has('arrowup') || k.has('w')) pressed |= (1 << 4);
+    if (k.has('ArrowRight') || k.has('KeyD') || k.has('arrowright') || k.has('d')) pressed |= (1 << 5);
+    if (k.has('ArrowDown') || k.has('KeyS') || k.has('arrowdown') || k.has('s')) pressed |= (1 << 6);
+    if (k.has('ArrowLeft') || k.has('KeyA') || k.has('arrowleft') || k.has('a')) pressed |= (1 << 7);
+    if (k.has('KeyX') || k.has('Space') || k.has('x') || k.has(' ')) pressed |= (1 << 14);
+    if (k.has('KeyZ') || k.has('Enter') || k.has('z') || k.has('enter')) pressed |= (1 << 13);
+    if (k.has('KeyC') || k.has('c')) pressed |= (1 << 15);
+    if (k.has('KeyV') || k.has('v')) pressed |= (1 << 12);
+    if (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('shift')) pressed |= (1 << 0);
+    if (k.has('Escape') || k.has('KeyP') || k.has('escape') || k.has('p')) pressed |= (1 << 3);
 
     if (typeof navigator !== 'undefined' && navigator.getGamepads) {
       const pads = navigator.getGamepads();
@@ -119,6 +139,7 @@ class PS2Hardware {
     for (const t of this.timers) { t.count = 0; t.mode = 0; t.comp = 0; t.hold = 0; }
     this.dmac.clear();
     this.touchButtons.clear();
+    this.keysDown.clear();
     this._gifBuf = null;
     this.gifState = null;
     this.clearScreen('#050814');
