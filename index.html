@@ -82,10 +82,16 @@
   <pre id="out"></pre>
 </div>
 
-<script src="r5900.js"></script>
-<script src="hardware.js"></script>
-<script src="kernel.js"></script>
+<script src="r5900.js?v=3"></script>
+<script src="hardware.js?v=3"></script>
+<script src="kernel.js?v=3"></script>
 <script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((r) => r.unregister());
+    });
+  }
+
   const $ = (id) => document.getElementById(id);
   const log = (t) => { $('out').textContent += t + '\n'; $('out').scrollTop = 1e9; };
 
