@@ -15,8 +15,9 @@
   .btn { min-height:44px; padding:0 16px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#0a1024; }
   .btn:focus-within, .btn:focus-visible { outline:3px solid #fff; outline-offset:2px; }
-  .screen-wrap { margin-bottom: 16px; background: #050814; border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; justify-content: center; }
+  .screen-wrap { margin-bottom: 16px; background: #050814; border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   canvas { width: 100%; max-width: 640px; height: auto; aspect-ratio: 640 / 448; background: #050814; border-radius: 6px; image-rendering: pixelated; }
+  .pad-info { font-size: 13px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   pre { margin:0 0 16px; padding:14px; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow-x:auto; font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
   #out { min-height:120px; max-height:260px; overflow:auto; white-space:pre-wrap; }
 </style>
@@ -24,10 +25,10 @@
 <body>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>CPU R5900 + Kernel HLE + Bus de Hardware (GS, GIF, DMAC, INTC, Timers) renderizando en Canvas.</p>
+  <p>CPU R5900 + Kernel HLE + GS (Gouraud y Texturas) + DMAC + VBlank + Mando.</p>
 
   <div class="row">
-    <button class="btn primary" id="test" type="button">Demo gráfica PS2</button>
+    <button class="btn primary" id="test" type="button">Demo Gouraud + Textura</button>
     <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
     <button class="btn" id="run" type="button">Ejecutar (1M)</button>
@@ -37,6 +38,7 @@
 
   <div class="screen-wrap">
     <canvas id="screen" width="640" height="448"></canvas>
+    <div class="pad-info" id="padStatus">Mando: esperando entrada (WASD / Flechas / X / Z o Gamepad)</div>
   </div>
 
   <pre id="regs"></pre>
@@ -64,10 +66,16 @@
     if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; $('loop').textContent = 'Bucle 60fps'; }
   }
 
+  function updatePadHud() {
+    const mask = hw.getPadButtonsMask();
+    $('padStatus').textContent = 'PAD mask: 0x' + mask.toString(16).padStart(4, '0') + ' (0 = pulsado)';
+  }
+
   function show() {
     let s = 'pc ' + hex(cpu.pc) + '   hi ' + hex(cpu.hi) + '   lo ' + hex(cpu.lo) + '   pasos ' + cpu.steps + (cpu.halted ? '   [detenido]' : '') + '\n';
     for (let i = 0; i < 32; i++) s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
     $('regs').textContent = s;
+    updatePadHud();
   }
 
   function guard(fn) {
@@ -76,7 +84,6 @@
     show();
   }
 
-  // Ensamblador rápido para construir el programa de prueba PS2
   const R = (rs, rt, rd, sh, fn) => ((rs << 21) | (rt << 16) | (rd << 11) | (sh << 6) | fn) >>> 0;
   const I = (op, rs, rt, imm) => ((op << 26) | (rs << 21) | (rt << 16) | (imm & 0xFFFF)) >>> 0;
 
@@ -86,84 +93,70 @@
     hw.reset();
     kernel.reset();
 
-    // 1. Preparamos un paquete GIF en RAM (0x00101000) que dibuja un triángulo colorido
+    // Paquete GIF en 0x00101000: Triángulo Gouraud (IIP=1 -> bit 3 de PRIM) + textura 4x4 en (480, 60)
     const gifAddr = 0x00101000;
     const w64 = (off, lo, hi) => {
       cpu.dv.setBigUint64(gifAddr + off, BigInt.asUintN(64, lo), true);
       cpu.dv.setBigUint64(gifAddr + off + 8, BigInt.asUintN(64, hi), true);
     };
-    // GIFtag: NLOOP=4, EOP=1, PRE=1, PRIM=3 (Triángulo), FLG=0 (PACKED), NREG=1 (0xE = A+D)
-    const gifTagLo = 4n | (1n << 15n) | (1n << 46n) | (3n << 47n) | (1n << 60n);
-    w64(0,  gifTagLo, 0xEn);
-    // Reg 1: RGBAQ (0x01) -> Azul/Cian brillante (R=80, G=160, B=255, A=128)
-    w64(16, 80n | (160n << 8n) | (255n << 16n) | (128n << 24n), 0x01n);
-    // Reg 2: XYZ2 (0x05) -> Vértice superior (320, 90) en 12.4 fixed-point
-    w64(32, BigInt(320 << 4) | (BigInt(90 << 4) << 16n), 0x05n);
-    // Reg 3: XYZ2 (0x05) -> Vértice inferior izquierdo (180, 340)
-    w64(48, BigInt(180 << 4) | (BigInt(340 << 4) << 16n), 0x05n);
-    // Reg 4: XYZ2 (0x05) -> Vértice inferior derecho (460, 340)
-    w64(64, BigInt(460 << 4) | (BigInt(340 << 4) << 16n), 0x05n);
 
-    // 2. Código MIPS R5900 en 0x00100000 usando syscalls reales de PS2 + DMA al GIF
+    // PRIM = 3 (Triangle) | 8 (Gouraud shading IIP=1) = 11 (0x0B)
+    const triTagLo = 7n | (1n << 15n) | (1n << 46n) | (11n << 47n) | (1n << 60n);
+    w64(0,  triTagLo, 0xEn);
+    // V0 (rojo) -> (320, 70)
+    w64(16, 255n | (30n << 8n) | (60n << 16n) | (128n << 24n), 0x01n);
+    w64(32, BigInt(320 << 4) | (BigInt(70 << 4) << 16n), 0x05n);
+    // V1 (verde) -> (170, 330)
+    w64(48, 40n | (240n << 8n) | (110n << 16n) | (128n << 24n), 0x01n);
+    w64(64, BigInt(170 << 4) | (BigInt(330 << 4) << 16n), 0x05n);
+    // V2 (azul) -> (470, 330)
+    w64(80, 70n | (130n << 8n) | (255n << 16n) | (128n << 24n), 0x01n);
+    w64(96, BigInt(470 << 4) | (BigInt(330 << 4) << 16n), 0x05n);
+
+    // Sub-paquete GIF: TRXREG (4x4 en 0x52) + TRXPOS (dst=480,60 en 0x51) + TRXDIR (0 en 0x53)
+    const setupTagLo = 3n | (1n << 15n) | (1n << 60n);
+    w64(112, setupTagLo, 0xEn);
+    w64(128, 4n | (4n << 32n), 0x52n); // TRXREG 4x4
+    w64(144, (BigInt(480) << 32n) | (BigInt(60) << 48n), 0x51n); // TRXPOS (480, 60)
+    w64(160, 0n, 0x53n); // TRXDIR = Host -> Local
+
+    // Sub-paquete GIF FLG=2 (IMAGE): 4 qwords = 16 píxeles de 32 bits
+    const imgTagLo = 4n | (1n << 15n) | (2n << 58n);
+    w64(176, imgTagLo, 0n);
+    for (let q = 0; q < 4; q++) {
+      const c0 = BigInt(0x80FF40FF);
+      const c1 = BigInt(0x8040FFFF);
+      w64(192 + q * 16, c0 | (c1 << 32n), c1 | (c0 << 32n));
+    }
+
     const prog = [
-      // Syscall 0x02: SetGsCrt(interlace=0, mode=2 [NTSC], field=1)
-      I(9, 0, 4, 0),          // addiu $a0, $zero, 0
-      I(9, 0, 5, 2),          // addiu $a1, $zero, 2
-      I(9, 0, 6, 1),          // addiu $a2, $zero, 1
-      I(9, 0, 3, 0x02),       // addiu $v1, $zero, 0x02 (SetGsCrt)
-      R(0, 0, 0, 0, 0x0C),    // syscall
-
-      // Syscall 0x7F: GetMemorySize() -> devuelve 32MB en $v0
-      I(9, 0, 3, 0x7F),       // addiu $v1, $zero, 0x7F
-      R(0, 0, 0, 0, 0x0C),    // syscall
-
-      // Configurar DMAC Canal 2 (GIF): MADR = 0x00101000, QWC = 5, CHCR = 0x101 (Start, Normal)
-      I(15, 0, 8, 0x1000),    // lui $t0, 0x1000
-      I(15, 0, 9, 0x0010),    // lui $t1, 0x0010
-      I(13, 9, 9, 0x1000),    // ori $t1, $t1, 0x1000 (gifAddr)
-      I(43, 8, 9, -0x5FF0),   // sw $t1, 0x1000A010($t0) -> D2_MADR (0x10000000 + 0xFFFFA010 = 0x0FFFA010 -> ajustado abajo)
-      0,
-    ];
-
-    // Ajuste limpio de dirección base DMAC (0x1000A000) con LUI + ORI
-    const realProg = [
-      // SetGsCrt(0, 2, 1)
       I(9, 0, 4, 0),
       I(9, 0, 5, 2),
       I(9, 0, 6, 1),
       I(9, 0, 3, 0x02),
       R(0, 0, 0, 0, 0x0C),
 
-      // GetMemorySize()
-      I(9, 0, 3, 0x7F),
-      R(0, 0, 0, 0, 0x0C),
-
-      // $t0 = 0x1000A000 (DMAC Canal 2 - GIF)
       I(15, 0, 8, 0x1000),
       I(13, 8, 8, 0xA000),
 
-      // D2_MADR ($t0 + 0x10) = 0x00101000
       I(15, 0, 9, 0x0010),
       I(13, 9, 9, 0x1000),
       I(43, 8, 9, 0x10),
 
-      // D2_QWC ($t0 + 0x20) = 5 quadwords
-      I(9, 0, 9, 5),
+      I(9, 0, 9, 16), // 16 qwords (256 bytes)
       I(43, 8, 9, 0x20),
 
-      // D2_CHCR ($t0 + 0x00) = 0x101 (Iniciar transferencia DMA al GIF)
       I(9, 0, 9, 0x101),
       I(43, 8, 9, 0x00),
 
-      // Syscall 0x04: Exit(0)
       I(9, 0, 4, 0),
       I(9, 0, 3, 0x04),
       R(0, 0, 0, 0, 0x0C),
     ];
 
-    realProg.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
+    prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
     cpu.reset(0x00100000);
-    log('Demo PS2 cargada: ejecuta SetGsCrt, GetMemorySize y envía un triángulo por DMA al GIF.');
+    log('Demo Gouraud + Textura cargada (16 qwords por DMA al GIF).');
   }
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
@@ -180,6 +173,7 @@
     $('loop').textContent = 'Pausar bucle';
     const tick = () => {
       guard(() => {
+        hw.triggerVBlank();
         cpu.run(50000);
         if (cpu.halted) stopLoop();
       });
@@ -203,6 +197,8 @@
     e.target.value = '';
   };
 
+  window.addEventListener('keydown', updatePadHud);
+  window.addEventListener('keyup', updatePadHud);
   show();
 </script>
 </body>
