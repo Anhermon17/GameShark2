@@ -12,7 +12,7 @@ class PS2Hardware {
     this.prim = 0;
     this.rgba = { r: 255, g: 255, b: 255, a: 255 };
     this.vtxQueue = [];
-    this.fbOffset = { x: 2048, y: 2048 };     // offset típico de coordenadas GS (12.4 fixed-point)
+    this.fbOffset = { x: 0, y: 0 };
 
     // Estado INTC & Timers
     this.intcStat = 0;
@@ -26,16 +26,23 @@ class PS2Hardware {
 
     // Estado DMAC
     this.dmac = new Map();
+    this._gifBuf = null;
+    this.gifState = null;
     this.clearScreen('#050814');
   }
 
   reset() {
     this.gsPriv.clear();
     this.gsRegs.clear();
+    this.prim = 0;
+    this.rgba = { r: 255, g: 255, b: 255, a: 255 };
     this.vtxQueue = [];
+    this.fbOffset = { x: 0, y: 0 };
     this.intcStat = 0;
     this.intcMask = 0;
     this.dmac.clear();
+    this._gifBuf = null;
+    this.gifState = null;
     this.clearScreen('#050814');
   }
 
@@ -98,9 +105,8 @@ class PS2Hardware {
         const qwc = this.dmac.get(0x1000A020) || 0;
         const mode = (v >> 2) & 3;
         this.transferGifDma(madr, qwc, mode);
-        this.dmac.set(0x1000A000, v & ~0x100); // limpia bit STR
+        this.dmac.set(0x1000A000, v & ~0x100);
       }
-      return;
     }
   }
 
@@ -112,7 +118,6 @@ class PS2Hardware {
     }
     // Escritura directa al FIFO del GIF (0x10006000)
     if (p === 0x10006000 || p === 0x10006008) {
-      // Buffer simple de 128 bits para GIF directo
       if (!this._gifBuf) this._gifBuf = [0n, 0n];
       this._gifBuf[(p & 8) >> 3] = v;
       if (p === 0x10006008) this.processGifPacket(this._gifBuf[0], this._gifBuf[1]);
@@ -132,7 +137,6 @@ class PS2Hardware {
       let end = false, safety = 0;
       while (!end && safety++ < 4096) {
         const tagLo = this.cpu.dv.getBigUint64(addr, true);
-        const tagHi = this.cpu.dv.getBigUint64(addr + 8, true);
         const count = Number(tagLo & 0xFFFFn);
         const id = Number((tagLo >> 28n) & 7n);
         const nextAddr = Number((tagLo >> 32n) & 0x7FFFFFFFn);
@@ -145,16 +149,14 @@ class PS2Hardware {
           this.processGifPacket(lo, hi);
           src += 16;
         }
-        if (id === 1) addr = src;             // CNT
-        else if (id === 2) addr = nextAddr;   // NEXT
-        else if (id === 3 || id === 4) addr += 0; // REF/REFS
-        else if (id === 7 || id === 0) end = true; // END / REFE
+        if (id === 1) addr = src;
+        else if (id === 2) addr = nextAddr;
+        else if (id === 7 || id === 0) end = true;
       }
     }
   }
 
   processGifPacket(lo, hi) {
-    // Parser de GIFtag PACKED (modo estándar en PS2)
     if (!this.gifState || this.gifState.rem === 0) {
       const nloop = Number(lo & 0x7FFFn);
       const eop = Number((lo >> 15n) & 1n);
@@ -187,7 +189,7 @@ class PS2Hardware {
   }
 
   handlePackedReg(regId, lo, hi) {
-    if (regId === 0x0E) { // A+D (Address + Data)
+    if (regId === 0x0E) { // A+D
       const addr = Number(hi & 0xFFn);
       this.writeGsInternal(addr, lo);
     } else if (regId === 0x00) { // PRIM
@@ -230,10 +232,10 @@ class PS2Hardware {
   }
 
   pushVertex(rawX, rawY) {
-    // Coordenadas GS en punto fijo 12.4 -> píxeles
     const x = (rawX / 16) - this.fbOffset.x;
     const y = (rawY / 16) - this.fbOffset.y;
-    const color = `rgba(${this.rgba.r}, ${this.rgba.g}, ${this.rgba.b}, ${(this.rgba.a / 128).toFixed(2)})`;
+    const alpha = Math.max(0, Math.min(1, this.rgba.a / 128)).toFixed(2);
+    const color = `rgba(${this.rgba.r}, ${this.rgba.g}, ${this.rgba.b}, ${alpha})`;
     this.vtxQueue.push({ x, y, color });
 
     const ctx = this.ctx;
@@ -249,7 +251,7 @@ class PS2Hardware {
       const [v0, v1, v2] = this.vtxQueue.splice(0, 3);
       ctx.fillStyle = v2.color;
       ctx.beginPath(); ctx.moveTo(v0.x, v0.y); ctx.lineTo(v1.x, v1.y); ctx.lineTo(v2.x, v2.y); ctx.closePath(); ctx.fill();
-    } else if (this.prim === 6 && this.vtxQueue.length === 2) { // Sprite (rectángulo 2D)
+    } else if (this.prim === 6 && this.vtxQueue.length === 2) { // Sprite
       const [v0, v1] = this.vtxQueue.splice(0, 2);
       ctx.fillStyle = v1.color;
       ctx.fillRect(Math.min(v0.x, v1.x), Math.min(v0.y, v1.y), Math.abs(v1.x - v0.x), Math.abs(v1.y - v0.y));
