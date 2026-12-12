@@ -12,12 +12,24 @@
   h1 { font-size: clamp(1.7rem, 5vw, 2.5rem); font-weight: 300; letter-spacing: -0.02em; margin: 0 0 8px; }
   p { color: var(--muted); margin: 0 0 18px; max-width: 65ch; }
   .row { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
-  .btn { min-height:44px; padding:0 16px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; }
+  .btn { min-height:44px; padding:0 16px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#0a1024; }
   .btn:focus-within, .btn:focus-visible { outline:3px solid #fff; outline-offset:2px; }
   .screen-wrap { margin-bottom: 16px; background: #050814; border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   canvas { width: 100%; max-width: 640px; height: auto; aspect-ratio: 640 / 448; background: #050814; border-radius: 6px; image-rendering: pixelated; }
   .pad-info { font-size: 13px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* Controles táctiles */
+  .touch-pad { width: 100%; max-width: 640px; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; touch-action: none; user-select: none; }
+  .dpad { display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 52px); gap: 4px; }
+  .face-btns { display: grid; grid-template-columns: repeat(2, 56px); gap: 8px; }
+  .meta-btns { display: flex; flex-direction: column; gap: 8px; }
+  .tbtn { width: 52px; height: 52px; border-radius: 12px; border: 1px solid var(--line); background: #182452; color: var(--text); font: 700 15px/1 ui-monospace, monospace; display: inline-flex; align-items: center; justify-content: center; touch-action: none; cursor: pointer; }
+  .tbtn.face { width: 56px; height: 56px; border-radius: 50%; background: #1e2d66; }
+  .tbtn.meta { width: auto; height: 38px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
+  .tbtn.active { background: var(--accent); color: #0a1024; border-color: var(--accent); }
+  .empty-cell { pointer-events: none; }
+
   pre { margin:0 0 16px; padding:14px; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow-x:auto; font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
   #out { min-height:120px; max-height:260px; overflow:auto; white-space:pre-wrap; }
 </style>
@@ -25,7 +37,7 @@
 <body>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>CPU R5900 + Kernel HLE + GS (Gouraud y Texturas) + DMAC + VBlank + Mando.</p>
+  <p>CPU R5900 + Kernel HLE + GS (Gouraud y Texturas) + DMAC + VBlank + Mando táctil/teclado/gamepad.</p>
 
   <div class="row">
     <button class="btn primary" id="test" type="button">Demo Gouraud + Textura</button>
@@ -38,7 +50,33 @@
 
   <div class="screen-wrap">
     <canvas id="screen" width="640" height="448"></canvas>
-    <div class="pad-info" id="padStatus">Mando: esperando entrada (WASD / Flechas / X / Z o Gamepad)</div>
+    <div class="pad-info" id="padStatus">PAD mask: 0xffff (sin pulsar)</div>
+  </div>
+
+  <div class="touch-pad" aria-label="Control táctil de PS2">
+    <div class="dpad">
+      <div class="empty-cell"></div>
+      <button class="tbtn" type="button" data-btn="UP">▲</button>
+      <div class="empty-cell"></div>
+      <button class="tbtn" type="button" data-btn="LEFT">◀</button>
+      <div class="empty-cell"></div>
+      <button class="tbtn" type="button" data-btn="RIGHT">▶</button>
+      <div class="empty-cell"></div>
+      <button class="tbtn" type="button" data-btn="DOWN">▼</button>
+      <div class="empty-cell"></div>
+    </div>
+
+    <div class="meta-btns">
+      <button class="tbtn meta" type="button" data-btn="SELECT">SELECT</button>
+      <button class="tbtn meta" type="button" data-btn="START">START</button>
+    </div>
+
+    <div class="face-btns">
+      <button class="tbtn face" type="button" data-btn="TRIANGLE">△</button>
+      <button class="tbtn face" type="button" data-btn="CIRCLE">○</button>
+      <button class="tbtn face" type="button" data-btn="SQUARE">□</button>
+      <button class="tbtn face" type="button" data-btn="CROSS">✕</button>
+    </div>
   </div>
 
   <pre id="regs"></pre>
@@ -71,6 +109,28 @@
     $('padStatus').textContent = 'PAD mask: 0x' + mask.toString(16).padStart(4, '0') + ' (0 = pulsado)';
   }
 
+  // Vincula botones táctiles con soporte multitáctil y liberación segura
+  document.querySelectorAll('.tbtn[data-btn]').forEach((btn) => {
+    const code = btn.getAttribute('data-btn');
+    const press = (e) => {
+      e.preventDefault();
+      btn.setPointerCapture?.(e.pointerId);
+      hw.touchButtons.add(code);
+      btn.classList.add('active');
+      updatePadHud();
+    };
+    const release = (e) => {
+      e.preventDefault();
+      hw.touchButtons.delete(code);
+      btn.classList.remove('active');
+      updatePadHud();
+    };
+    btn.addEventListener('pointerdown', press);
+    btn.addEventListener('pointerup', release);
+    btn.addEventListener('pointercancel', release);
+    btn.addEventListener('lostpointercapture', release);
+  });
+
   function show() {
     let s = 'pc ' + hex(cpu.pc) + '   hi ' + hex(cpu.hi) + '   lo ' + hex(cpu.lo) + '   pasos ' + cpu.steps + (cpu.halted ? '   [detenido]' : '') + '\n';
     for (let i = 0; i < 32; i++) s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
@@ -93,34 +153,27 @@
     hw.reset();
     kernel.reset();
 
-    // Paquete GIF en 0x00101000: Triángulo Gouraud (IIP=1 -> bit 3 de PRIM) + textura 4x4 en (480, 60)
     const gifAddr = 0x00101000;
     const w64 = (off, lo, hi) => {
       cpu.dv.setBigUint64(gifAddr + off, BigInt.asUintN(64, lo), true);
       cpu.dv.setBigUint64(gifAddr + off + 8, BigInt.asUintN(64, hi), true);
     };
 
-    // PRIM = 3 (Triangle) | 8 (Gouraud shading IIP=1) = 11 (0x0B)
     const triTagLo = 7n | (1n << 15n) | (1n << 46n) | (11n << 47n) | (1n << 60n);
     w64(0,  triTagLo, 0xEn);
-    // V0 (rojo) -> (320, 70)
     w64(16, 255n | (30n << 8n) | (60n << 16n) | (128n << 24n), 0x01n);
     w64(32, BigInt(320 << 4) | (BigInt(70 << 4) << 16n), 0x05n);
-    // V1 (verde) -> (170, 330)
     w64(48, 40n | (240n << 8n) | (110n << 16n) | (128n << 24n), 0x01n);
     w64(64, BigInt(170 << 4) | (BigInt(330 << 4) << 16n), 0x05n);
-    // V2 (azul) -> (470, 330)
     w64(80, 70n | (130n << 8n) | (255n << 16n) | (128n << 24n), 0x01n);
     w64(96, BigInt(470 << 4) | (BigInt(330 << 4) << 16n), 0x05n);
 
-    // Sub-paquete GIF: TRXREG (4x4 en 0x52) + TRXPOS (dst=480,60 en 0x51) + TRXDIR (0 en 0x53)
     const setupTagLo = 3n | (1n << 15n) | (1n << 60n);
     w64(112, setupTagLo, 0xEn);
-    w64(128, 4n | (4n << 32n), 0x52n); // TRXREG 4x4
-    w64(144, (BigInt(480) << 32n) | (BigInt(60) << 48n), 0x51n); // TRXPOS (480, 60)
-    w64(160, 0n, 0x53n); // TRXDIR = Host -> Local
+    w64(128, 4n | (4n << 32n), 0x52n);
+    w64(144, (BigInt(480) << 32n) | (BigInt(60) << 48n), 0x51n);
+    w64(160, 0n, 0x53n);
 
-    // Sub-paquete GIF FLG=2 (IMAGE): 4 qwords = 16 píxeles de 32 bits
     const imgTagLo = 4n | (1n << 15n) | (2n << 58n);
     w64(176, imgTagLo, 0n);
     for (let q = 0; q < 4; q++) {
@@ -130,33 +183,17 @@
     }
 
     const prog = [
-      I(9, 0, 4, 0),
-      I(9, 0, 5, 2),
-      I(9, 0, 6, 1),
-      I(9, 0, 3, 0x02),
-      R(0, 0, 0, 0, 0x0C),
-
-      I(15, 0, 8, 0x1000),
-      I(13, 8, 8, 0xA000),
-
-      I(15, 0, 9, 0x0010),
-      I(13, 9, 9, 0x1000),
-      I(43, 8, 9, 0x10),
-
-      I(9, 0, 9, 16), // 16 qwords (256 bytes)
-      I(43, 8, 9, 0x20),
-
-      I(9, 0, 9, 0x101),
-      I(43, 8, 9, 0x00),
-
-      I(9, 0, 4, 0),
-      I(9, 0, 3, 0x04),
-      R(0, 0, 0, 0, 0x0C),
+      I(9, 0, 4, 0), I(9, 0, 5, 2), I(9, 0, 6, 1), I(9, 0, 3, 0x02), R(0, 0, 0, 0, 0x0C),
+      I(15, 0, 8, 0x1000), I(13, 8, 8, 0xA000),
+      I(15, 0, 9, 0x0010), I(13, 9, 9, 0x1000), I(43, 8, 9, 0x10),
+      I(9, 0, 9, 16), I(43, 8, 9, 0x20),
+      I(9, 0, 9, 0x101), I(43, 8, 9, 0x00),
+      I(9, 0, 4, 0), I(9, 0, 3, 0x04), R(0, 0, 0, 0, 0x0C),
     ];
 
     prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
     cpu.reset(0x00100000);
-    log('Demo Gouraud + Textura cargada (16 qwords por DMA al GIF).');
+    log('Demo Gouraud + Textura cargada con control táctil disponible.');
   }
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
