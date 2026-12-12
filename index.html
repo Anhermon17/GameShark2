@@ -17,9 +17,8 @@
   .btn:focus-within, .btn:focus-visible { outline:3px solid #fff; outline-offset:2px; }
   .screen-wrap { margin-bottom: 16px; background: #050814; border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
   canvas { width: 100%; max-width: 640px; height: auto; aspect-ratio: 640 / 448; background: #050814; border-radius: 6px; image-rendering: pixelated; }
-  .pad-info { font-size: 13px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .pad-info { font-size: 13px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-align: center; }
 
-  /* Controles táctiles */
   .touch-pad { width: 100%; max-width: 640px; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; touch-action: none; user-select: none; }
   .dpad { display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 52px); gap: 4px; }
   .face-btns { display: grid; grid-template-columns: repeat(2, 56px); gap: 8px; }
@@ -106,10 +105,18 @@
 
   function updatePadHud() {
     const mask = hw.getPadButtonsMask();
-    $('padStatus').textContent = 'PAD mask: 0x' + mask.toString(16).padStart(4, '0') + ' (0 = pulsado)';
+    const last = hw.lastKeyLabel ? ` | tecla: "${hw.lastKeyLabel}"` : '';
+    $('padStatus').textContent = 'PAD mask: 0x' + mask.toString(16).padStart(4, '0') + ' (0 = pulsado)' + last;
   }
 
-  // Vincula botones táctiles con soporte multitáctil y liberación segura
+  hw._onInputChange = updatePadHud;
+
+  document.querySelectorAll('.row .btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      if (btn.tagName === 'BUTTON') e.currentTarget.blur();
+    });
+  });
+
   document.querySelectorAll('.tbtn[data-btn]').forEach((btn) => {
     const code = btn.getAttribute('data-btn');
     const press = (e) => {
@@ -123,6 +130,7 @@
       e.preventDefault();
       hw.touchButtons.delete(code);
       btn.classList.remove('active');
+      e.currentTarget?.blur?.();
       updatePadHud();
     };
     btn.addEventListener('pointerdown', press);
@@ -234,8 +242,6 @@
     e.target.value = '';
   };
 
-  window.addEventListener('keydown', updatePadHud);
-  window.addEventListener('keyup', updatePadHud);
   show();
 </script>
 </body>
