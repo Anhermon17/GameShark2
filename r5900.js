@@ -2,6 +2,7 @@
 // Hito 1: registros de 128 bits (por ahora solo se usan los 32 bits bajos),
 // instrucciones enteras básicas, ranuras de retardo y cargador de ELF.
 const RAM_SIZE = 32 * 1024 * 1024; // la RAM del EE son 32 MB
+const M64 = 0xFFFFFFFFFFFFFFFFn;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
@@ -65,6 +66,32 @@ class R5900 {
     const taken = (rt & 1) ? !neg : neg;
     if (rt & 2) this.likely(taken, tgt); else if (taken) this.npc = tgt;
   }
+
+  // Cargas y guardados no alineados (little-endian): trabajan sobre la palabra alineada que contiene la dirección.
+  lwl(rt, addr) {
+    const sh = 8 * (3 - (addr & 3)), w = this.dv.getUint32(this.phys(addr & ~3, 4), true);
+    this.set(rt, (this.gpr[rt * 4] & ((1 << sh) - 1)) | (w << sh));
+  }
+  lwr(rt, addr) {
+    const k = addr & 3, sh = 8 * k, w = this.dv.getUint32(this.phys(addr & ~3, 4), true);
+    const v = ((this.gpr[rt * 4] & ~(0xFFFFFFFF >>> sh)) | (w >>> sh)) >>> 0;
+    if (k === 0) this.set(rt, v);                 // palabra completa: se extiende el signo
+    else if (rt) this.gpr[rt * 4] = v;            // parcial: los 32 bits altos se conservan
+  }
+  swl(rt, addr) {
+    const sh = 8 * (3 - (addr & 3)), p = this.phys(addr & ~3, 4);
+    this.dv.setUint32(p, ((this.dv.getUint32(p, true) & ~(0xFFFFFFFF >>> sh)) | (this.gpr[rt * 4] >>> sh)) >>> 0, true);
+  }
+  swr(rt, addr) {
+    const sh = 8 * (addr & 3), p = this.phys(addr & ~3, 4);
+    this.dv.setUint32(p, ((this.dv.getUint32(p, true) & ((1 << sh) - 1)) | (this.gpr[rt * 4] << sh)) >>> 0, true);
+  }
+  rd64(addr) { const p = this.phys(addr & ~7, 8); return (BigInt(this.dv.getUint32(p + 4, true)) << 32n) | BigInt(this.dv.getUint32(p, true)); }
+  wr64(addr, v) { const p = this.phys(addr & ~7, 8); this.dv.setUint32(p, Number(v & 0xFFFFFFFFn), true); this.dv.setUint32(p + 4, Number(v >> 32n), true); }
+  ldl(rt, addr) { const sh = BigInt(8 * (7 - (addr & 7))); this.set64(rt, (this.get64(rt) & ((1n << sh) - 1n)) | (this.rd64(addr) << sh)); }
+  ldr(rt, addr) { const sh = BigInt(8 * (addr & 7)); this.set64(rt, (this.get64(rt) & ~(M64 >> sh)) | (this.rd64(addr) >> sh)); }
+  sdl(rt, addr) { const sh = BigInt(8 * (7 - (addr & 7))); this.wr64(addr, (this.rd64(addr) & ~(M64 >> sh)) | (this.get64(rt) >> sh)); }
+  sdr(rt, addr) { const sh = BigInt(8 * (addr & 7)); this.wr64(addr, ((this.rd64(addr) & ((1n << sh) - 1n)) | (this.get64(rt) << sh)) & M64); }
 
   phys(addr, size) {                              // kseg0/kseg1/kuseg: se enmascara a dirección física
     const p = (addr & 0x1FFFFFFF) >>> 0;
@@ -134,6 +161,14 @@ class R5900 {
       case 0x3F: { const p = this.phys(a + simm, 8);                               // SD
         this.dv.setUint32(p, this.gpr[rt * 4], true); this.dv.setUint32(p + 4, this.gpr[rt * 4 + 1], true);
         break; }
+      case 0x1A: this.ldl(rt, a + simm); break;                                    // LDL
+      case 0x1B: this.ldr(rt, a + simm); break;                                    // LDR
+      case 0x22: this.lwl(rt, a + simm); break;                                    // LWL
+      case 0x26: this.lwr(rt, a + simm); break;                                    // LWR
+      case 0x2A: this.swl(rt, a + simm); break;                                    // SWL
+      case 0x2C: this.sdl(rt, a + simm); break;                                    // SDL
+      case 0x2D: this.sdr(rt, a + simm); break;                                    // SDR
+      case 0x2E: this.swr(rt, a + simm); break;                                    // SWR
       default: this.unimplemented(ins, pc);
     }
   }
