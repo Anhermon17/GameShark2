@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con bus de hardware, 64/128 bits, FPU básica y cargas/almacenamientos no alineados.
+// Núcleo del Emotion Engine (MIPS R5900) con bus de hardware, 64/128 bits, FPU básica, cargas no alineadas y traps.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v4 (LWL/LWR/SWL/SWR)';
+const R5900_VERSION = 'R5900 v5 (LWL/LWR/SWL/SWR + Traps)';
 
 class R5900 {
   constructor() {
@@ -115,6 +115,14 @@ class R5900 {
     throw new Error('Instrucción no implementada 0x' + hex(ins) + ' en PC 0x' + hex(pc));
   }
 
+  trap(name, pc, a, b) {
+    this.pc = pc >>> 0;
+    throw new Error(
+      'Trap ' + name + ' en PC 0x' + hex(pc) +
+      ' (rs=0x' + hex(a) + ', rt=0x' + hex(b) + ')'
+    );
+  }
+
   step() {
     const pc = this.pc;
     const p = this.phys(pc);
@@ -133,10 +141,16 @@ class R5900 {
     switch (op) {
       case 0x00: this.special(ins, pc, rs, rt, rd, sh, a, b); break;
       case 0x01:
-        if (rt === 0) { if (a < 0) this.npc = tgt; }
-        else if (rt === 1) { if (a >= 0) this.npc = tgt; }
-        else if (rt === 0x10) { this.set(31, pc + 8); if (a < 0) this.npc = tgt; }
-        else if (rt === 0x11) { this.set(31, pc + 8); if (a >= 0) this.npc = tgt; }
+        if (rt === 0x00) { if (a < 0) this.npc = tgt; }                        // BLTZ
+        else if (rt === 0x01) { if (a >= 0) this.npc = tgt; }                  // BGEZ
+        else if (rt === 0x08) { if (a >= simm) this.trap('TGEI', pc, a, simm); } // TGEI
+        else if (rt === 0x09) { if ((a >>> 0) >= (simm >>> 0)) this.trap('TGEIU', pc, a, simm); } // TGEIU
+        else if (rt === 0x0A) { if (a < simm) this.trap('TLTI', pc, a, simm); }  // TLTI
+        else if (rt === 0x0B) { if ((a >>> 0) < (simm >>> 0)) this.trap('TLTIU', pc, a, simm); } // TLTIU
+        else if (rt === 0x0C) { if (a === simm) this.trap('TEQI', pc, a, simm); } // TEQI
+        else if (rt === 0x0E) { if (a !== simm) this.trap('TNEI', pc, a, simm); } // TNEI
+        else if (rt === 0x10) { this.set(31, pc + 8); if (a < 0) this.npc = tgt; }  // BLTZAL
+        else if (rt === 0x11) { this.set(31, pc + 8); if (a >= 0) this.npc = tgt; } // BGEZAL
         else this.unimplemented(ins, pc);
         break;
       case 0x02: this.npc = jtgt; break;
@@ -294,6 +308,12 @@ class R5900 {
       case 0x2B: this.set(rd, (a >>> 0) < (b >>> 0) ? 1 : 0); break;
       case 0x2C: case 0x2D: this.set64(rd, this.get64(rs) + this.get64(rt)); break;
       case 0x2E: case 0x2F: this.set64(rd, this.get64(rs) - this.get64(rt)); break;
+      case 0x30: if (a >= b) this.trap('TGE', pc, a, b); break;                // TGE
+      case 0x31: if ((a >>> 0) >= (b >>> 0)) this.trap('TGEU', pc, a, b); break; // TGEU
+      case 0x32: if (a < b) this.trap('TLT', pc, a, b); break;                 // TLT
+      case 0x33: if ((a >>> 0) < (b >>> 0)) this.trap('TLTU', pc, a, b); break; // TLTU
+      case 0x34: if (a === b) this.trap('TEQ', pc, a, b); break;               // TEQ
+      case 0x36: if (a !== b) this.trap('TNE', pc, a, b); break;               // TNE
       case 0x38: this.set64(rd, this.get64(rt) << BigInt(sh)); break;
       case 0x3A: this.set64(rd, BigInt.asUintN(64, this.get64(rt)) >> BigInt(sh)); break;
       case 0x3B: this.set64(rd, this.get64(rt) >> BigInt(sh)); break;
