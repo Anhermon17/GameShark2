@@ -28,6 +28,7 @@
     <button class="btn primary" id="test" type="button">Programa de prueba</button>
     <button class="btn" id="test2" type="button">Prueba 64 bits</button>
     <button class="btn" id="test3" type="button">Prueba no alineada</button>
+    <button class="btn" id="test4" type="button">Prueba FPU</button>
     <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
     <button class="btn" id="run" type="button">Ejecutar</button>
@@ -39,6 +40,7 @@
 </div>
 
 <script src="r5900.js"></script>
+<script src="kernel.js"></script>
 <script>
   const cpu = new R5900();
   const $ = (id) => document.getElementById(id);
@@ -54,6 +56,12 @@
     else if (n === 2) log('[syscall 2] a0 = 0x' + hex(c.gpr[17]) + hex(c.gpr[16]));
     else throw new Error('Syscall sin implementar: v1 = ' + n + ' (aquí empieza el HLE del kernel)');
   };
+
+  const testHook = cpu.syscall;                  // los números 0 a 3 de las pruebas son solo del test
+  const kernel = createKernel(cpu, log);
+  cpu.log = log;
+  let sioLine = '';
+  cpu.sio = (ch) => { if (ch === 10) { log('[EE] ' + sioLine); sioLine = ''; } else if (ch !== 13) sioLine += String.fromCharCode(ch); };
 
   function show() {
     let s = 'pc ' + hex(cpu.pc) + '   hi ' + hex(cpu.hi) + '   lo ' + hex(cpu.lo) + '   pasos ' + cpu.steps + (cpu.halted ? '   [detenido]' : '') + '\n';
@@ -87,6 +95,7 @@
     ];
     cpu.ram.fill(0);
     prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
+    cpu.syscall = testHook;
     cpu.reset(0x00100000);
     log('Programa de prueba cargado en 0x00100000. Resultado esperado: a0 = 55.');
   }
@@ -116,6 +125,7 @@
     ];
     cpu.ram.fill(0);
     prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
+    cpu.syscall = testHook;
     cpu.reset(0x00100000);
     log('Prueba de 64 bits cargada. Esperado: 0x12345677ffffffff, 0 y 0.');
   }
@@ -141,10 +151,40 @@
     ];
     cpu.ram.fill(0);
     prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
+    cpu.syscall = testHook;
     cpu.reset(0x00100000);
     log('Prueba no alineada cargada. Esperado: 0x05040302, 0x04030200 y 0x00000005.');
   }
   $('test3').onclick = () => { reload = loadTest3; $('out').textContent = ''; loadTest3(); show(); };
+
+  function loadTest4() {
+    const C1 = (fmt, ft, fs, fd, fn) => ((0x11 << 26) | (fmt << 21) | (ft << 16) | (fs << 11) | (fd << 6) | fn) >>> 0;
+    const prog = [
+      I(15, 0, 8, 0x3FC0), C1(4, 8, 0, 0, 0),    // mtc1 $t0, $f0       f0 = 1.5
+      I(15, 0, 9, 0x4020), C1(4, 9, 1, 0, 0),    // mtc1 $t1, $f1       f1 = 2.5
+      C1(16, 1, 0, 2, 2),                        // mul.s $f2, $f0, $f1  3.75
+      I(15, 0, 10, 0x3E80), C1(4, 10, 3, 0, 0),  // mtc1 $t2, $f3       f3 = 0.25
+      C1(16, 3, 2, 4, 0),                        // add.s $f4, $f2, $f3  4.0
+      C1(0, 4, 4, 0, 0), I(9, 0, 3, 3), R(0, 0, 0, 0, 0x0C),     // imprime f4: 0x40800000
+      C1(16, 0, 3, 0, 0x34),                     // c.lt.s $f3, $f0     (0.25 < 1.5)
+      I(9, 0, 11, 0),                            // addiu $t3, $zero, 0
+      I(0x11, 8, 1, 2),                          // bc1t +2             (se toma)
+      I(9, 11, 11, 1),                           // ranura de retardo: t3 = 1
+      I(9, 11, 11, 100),                         // se salta
+      R(11, 0, 4, 0, 0x21), I(9, 0, 3, 1), R(0, 0, 0, 0, 0x0C),  // imprime t3: 1
+      C1(16, 0, 4, 5, 0x24),                     // cvt.w.s $f5, $f4
+      C1(0, 4, 5, 0, 0), I(9, 0, 3, 1), R(0, 0, 0, 0, 0x0C),     // imprime 4
+      ((0x10 << 26) | (4 << 16) | (15 << 11)) >>> 0,             // mfc0 $a0, $15 (PRId)
+      I(9, 0, 3, 3), R(0, 0, 0, 0, 0x0C),                         // imprime 0x00002e20
+      I(9, 0, 3, 0), R(0, 0, 0, 0, 0x0C),
+    ];
+    cpu.ram.fill(0);
+    prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
+    cpu.syscall = testHook;
+    cpu.reset(0x00100000);
+    log('Prueba FPU cargada. Esperado: 0x40800000, 1, 4 y 0x00002e20.');
+  }
+  $('test4').onclick = () => { reload = loadTest4; $('out').textContent = ''; loadTest4(); show(); };
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
   $('reset').onclick = () => { if (reload) { $('out').textContent = ''; reload(); } show(); };
@@ -157,9 +197,10 @@
   $('elf').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const buf = await f.arrayBuffer();
-    reload = () => { loadELF(cpu, buf); };
+    const load = () => { const entry = loadELF(cpu, buf); kernel.reset(); cpu.syscall = kernel.handler; cpu.mmioLog = null; return entry; };
+    reload = load;
     $('out').textContent = '';
-    try { const entry = loadELF(cpu, buf); log(f.name + ' cargado. Entrada: 0x' + hex(entry)); }
+    try { const entry = load(); log(f.name + ' cargado. Entrada: 0x' + hex(entry) + '. Kernel por software activo.'); }
     catch (err) { log('ERROR: ' + err.message); }
     show();
     e.target.value = '';
