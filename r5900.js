@@ -1,4 +1,4 @@
-// Núcleo del Emotion Engine (MIPS R5900) con bus de hardware, 64/128 bits y FPU básica.
+// Núcleo del Emotion Engine (MIPS R5900) con bus de hardware, 64/128 bits, FPU básica y cargas/almacenamientos no alineados.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
@@ -14,7 +14,7 @@ class R5900 {
     this.fcr31 = 0;
     this.cop0 = new Uint32Array(32);
     this.syscall = null;
-    this.hw = null;                           // manejador de registros mapeados (GS, INTC, Timers, DMAC)
+    this.hw = null;                           // manejador de registros mapeados (GS, INTC, Timers, DMAC, PAD)
     this.reset(0);
   }
 
@@ -175,13 +175,64 @@ class R5900 {
       }
       case 0x20: this.set(rt, (this.read8(a + simm) << 24) >> 24); break;   // LB
       case 0x21: this.set(rt, (this.read16(a + simm) << 16) >> 16); break;  // LH
+      case 0x22: {                                                          // LWL
+        const addr = (a + simm) | 0;
+        const shift = addr & 3;
+        const aligned = addr & ~3;
+        const b0 = this.read8(aligned) & 0xFF;
+        const b1 = this.read8(aligned + 1) & 0xFF;
+        const b2 = this.read8(aligned + 2) & 0xFF;
+        const b3 = this.read8(aligned + 3) & 0xFF;
+        const wordLE = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+        const shifts = [24, 16, 8, 0][shift];
+        const mask = [0x00FFFFFF, 0x0000FFFF, 0x000000FF, 0x00000000][shift];
+        const merged = ((wordLE << shifts) | ((b >>> 0) & mask)) | 0;
+        this.set(rt, merged);
+        break;
+      }
       case 0x23: this.set(rt, this.read32(a + simm)); break;                // LW
       case 0x24: this.set(rt, this.read8(a + simm) & 0xFF); break;          // LBU
       case 0x25: this.set(rt, this.read16(a + simm) & 0xFFFF); break;       // LHU
+      case 0x26: {                                                          // LWR
+        const addr = (a + simm) | 0;
+        const shift = addr & 3;
+        const aligned = addr & ~3;
+        const b0 = this.read8(aligned) & 0xFF;
+        const b1 = this.read8(aligned + 1) & 0xFF;
+        const b2 = this.read8(aligned + 2) & 0xFF;
+        const b3 = this.read8(aligned + 3) & 0xFF;
+        const wordLE = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+        const shifts = [0, 8, 16, 24][shift];
+        const mask = [0x00000000, 0xFF000000, 0xFFFF0000, 0xFFFFFF00][shift];
+        const merged = ((wordLE >>> shifts) | ((b >>> 0) & mask)) | 0;
+        this.set(rt, merged);
+        break;
+      }
       case 0x27: this.set(rt, this.read32(a + simm)); break;                // LWU
       case 0x28: this.write8(a + simm, b); break;                           // SB
       case 0x29: this.write16(a + simm, b); break;                          // SH
+      case 0x2A: {                                                          // SWL
+        const addr = (a + simm) | 0;
+        const shift = addr & 3;
+        const aligned = addr & ~3;
+        const val = b >>> 0;
+        const count = 4 - shift;
+        for (let i = 0; i < count; i++) {
+          this.write8(aligned + i, (val >>> ((3 - i) * 8)) & 0xFF);
+        }
+        break;
+      }
       case 0x2B: this.write32(a + simm, b); break;                          // SW
+      case 0x2E: {                                                          // SWR
+        const addr = (a + simm) | 0;
+        const shift = addr & 3;
+        const aligned = addr & ~3;
+        const val = b >>> 0;
+        for (let i = 0; i <= shift; i++) {
+          this.write8(aligned + i, (val >>> ((shift - i) * 8)) & 0xFF);
+        }
+        break;
+      }
       case 0x31: {                                                          // LWC1
         const bits = this.read32(a + simm) >>> 0;
         const buf = new ArrayBuffer(4);
