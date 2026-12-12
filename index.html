@@ -27,6 +27,7 @@
   <div class="row">
     <button class="btn primary" id="test" type="button">Programa de prueba</button>
     <button class="btn" id="test2" type="button">Prueba 64 bits</button>
+    <button class="btn" id="test3" type="button">Prueba no alineada</button>
     <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
     <button class="btn" id="run" type="button">Ejecutar</button>
@@ -49,6 +50,7 @@
     const n = c.get(3);
     if (n === 0) { c.halted = true; log('[syscall 0] fin del programa'); }
     else if (n === 1) log('[syscall 1] a0 = ' + c.get(4));
+    else if (n === 3) log('[syscall 3] a0 = 0x' + hex(c.get(4)));
     else if (n === 2) log('[syscall 2] a0 = 0x' + hex(c.gpr[17]) + hex(c.gpr[16]));
     else throw new Error('Syscall sin implementar: v1 = ' + n + ' (aquí empieza el HLE del kernel)');
   };
@@ -118,6 +120,31 @@
     log('Prueba de 64 bits cargada. Esperado: 0x12345677ffffffff, 0 y 0.');
   }
   $('test2').onclick = () => { reload = loadTest2; $('out').textContent = ''; loadTest2(); show(); };
+
+  function loadTest3() {
+    const prog = [
+      I(15, 0, 8, 0x0403), I(13, 8, 8, 0x0201),  // t0 = 0x04030201
+      I(0x2B, 29, 8, -64),                       // sw t0, -64($sp)      bytes 01 02 03 04
+      I(15, 0, 9, 0x0807), I(13, 9, 9, 0x0605),  // t1 = 0x08070605
+      I(0x2B, 29, 9, -60),                       // sw t1, -60($sp)      bytes 05 06 07 08
+      I(9, 29, 10, -63),                         // t2 = dirección base + 1 (no alineada)
+      I(9, 0, 11, 0),                            // t3 = 0
+      I(0x26, 10, 11, 0),                        // lwr t3, 0(t2)
+      I(0x22, 10, 11, 3),                        // lwl t3, 3(t2)
+      R(11, 0, 4, 0, 0x21), I(9, 0, 3, 3), R(0, 0, 0, 0, 0x0C),   // imprime t3: 0x05040302
+      I(9, 29, 12, -55),                         // t4 = dirección base + 9 (no alineada)
+      I(0x2E, 12, 11, 0),                        // swr t3, 0(t4)
+      I(0x2A, 12, 11, 3),                        // swl t3, 3(t4)
+      I(0x23, 29, 4, -56), I(9, 0, 3, 3), R(0, 0, 0, 0, 0x0C),    // palabra en +8: 0x04030200
+      I(0x23, 29, 4, -52), I(9, 0, 3, 3), R(0, 0, 0, 0, 0x0C),    // palabra en +12: 0x00000005
+      I(9, 0, 3, 0), R(0, 0, 0, 0, 0x0C),
+    ];
+    cpu.ram.fill(0);
+    prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
+    cpu.reset(0x00100000);
+    log('Prueba no alineada cargada. Esperado: 0x05040302, 0x04030200 y 0x00000005.');
+  }
+  $('test3').onclick = () => { reload = loadTest3; $('out').textContent = ''; loadTest3(); show(); };
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
   $('reset').onclick = () => { if (reload) { $('out').textContent = ''; reload(); } show(); };
