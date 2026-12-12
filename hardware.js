@@ -17,8 +17,8 @@ class PS2Hardware {
 
     // Estado de transferencia de textura (BITBLTBUF / TRXPOS / TRXREG / TRXDIR)
     this.texTransfer = {
-      srcAddr: 0, srcWidth: 1, srcPsm: 0,
-      dstAddr: 0, dstWidth: 1, dstPsm: 0,
+      srcWidth: 1, srcPsm: 0,
+      dstWidth: 1, dstPsm: 0,
       dstX: 0, dstY: 0, width: 0, height: 0,
       active: false, pxIdx: 0,
     };
@@ -33,10 +33,11 @@ class PS2Hardware {
       { count: 0, mode: 0, comp: 0, hold: 0 },
     ];
 
-    // Estado DMAC y PAD
+    // Estado DMAC, GIF y PAD (táctil + teclado + Gamepad API)
     this.dmac = new Map();
     this._gifBuf = null;
     this.gifState = null;
+    this.touchButtons = new Set();
     this.keysDown = new Set();
     this._bindKeyboard();
     this.clearScreen('#050814');
@@ -49,18 +50,31 @@ class PS2Hardware {
     window.addEventListener('keyup', (e) => this.keysDown.delete(e.code));
   }
 
-  // Devuelve máscara de 16 bits activa en bajo (estilo DualShock/PAD: 0 = pulsado, 1 = suelto)
+  // Máscara de 16 bits activa en bajo (0 = pulsado, 1 = suelto)
   getPadButtonsMask() {
     let pressed = 0;
+
+    const t = this.touchButtons;
+    if (t.has('UP')) pressed |= (1 << 4);
+    if (t.has('RIGHT')) pressed |= (1 << 5);
+    if (t.has('DOWN')) pressed |= (1 << 6);
+    if (t.has('LEFT')) pressed |= (1 << 7);
+    if (t.has('CROSS')) pressed |= (1 << 14);
+    if (t.has('CIRCLE')) pressed |= (1 << 13);
+    if (t.has('SQUARE')) pressed |= (1 << 15);
+    if (t.has('TRIANGLE')) pressed |= (1 << 12);
+    if (t.has('SELECT')) pressed |= (1 << 0);
+    if (t.has('START')) pressed |= (1 << 3);
+
     const k = this.keysDown;
     if (k.has('ArrowUp') || k.has('KeyW')) pressed |= (1 << 4);
     if (k.has('ArrowRight') || k.has('KeyD')) pressed |= (1 << 5);
     if (k.has('ArrowDown') || k.has('KeyS')) pressed |= (1 << 6);
     if (k.has('ArrowLeft') || k.has('KeyA')) pressed |= (1 << 7);
-    if (k.has('KeyX') || k.has('Space')) pressed |= (1 << 14); // Cruz
-    if (k.has('KeyZ') || k.has('Enter')) pressed |= (1 << 13); // Círculo
-    if (k.has('ShiftLeft') || k.has('ShiftRight')) pressed |= (1 << 0); // Select
-    if (k.has('Escape') || k.has('KeyP')) pressed |= (1 << 3); // Start
+    if (k.has('KeyX') || k.has('Space')) pressed |= (1 << 14);
+    if (k.has('KeyZ') || k.has('Enter')) pressed |= (1 << 13);
+    if (k.has('ShiftLeft') || k.has('ShiftRight')) pressed |= (1 << 0);
+    if (k.has('Escape') || k.has('KeyP')) pressed |= (1 << 3);
 
     if (typeof navigator !== 'undefined' && navigator.getGamepads) {
       const pads = navigator.getGamepads();
@@ -70,20 +84,20 @@ class PS2Hardware {
         if (gp.axes[0] > 0.5  || gp.buttons[15]?.pressed) pressed |= (1 << 5);
         if (gp.axes[1] > 0.5  || gp.buttons[13]?.pressed) pressed |= (1 << 6);
         if (gp.axes[0] < -0.5 || gp.buttons[14]?.pressed) pressed |= (1 << 7);
-        if (gp.buttons[0]?.pressed) pressed |= (1 << 14); // A / Cruz
-        if (gp.buttons[1]?.pressed) pressed |= (1 << 13); // B / Círculo
-        if (gp.buttons[2]?.pressed) pressed |= (1 << 15); // X / Cuadrado
-        if (gp.buttons[3]?.pressed) pressed |= (1 << 12); // Y / Triángulo
-        if (gp.buttons[8]?.pressed) pressed |= (1 << 0);  // Select
-        if (gp.buttons[9]?.pressed) pressed |= (1 << 3);  // Start
+        if (gp.buttons[0]?.pressed) pressed |= (1 << 14);
+        if (gp.buttons[1]?.pressed) pressed |= (1 << 13);
+        if (gp.buttons[2]?.pressed) pressed |= (1 << 15);
+        if (gp.buttons[3]?.pressed) pressed |= (1 << 12);
+        if (gp.buttons[8]?.pressed) pressed |= (1 << 0);
+        if (gp.buttons[9]?.pressed) pressed |= (1 << 3);
       }
     }
     return (~pressed) & 0xFFFF;
   }
 
   triggerVBlank() {
-    this.intcStat |= (1 << 2); // INTC_VBLANK
-    const csr = (this.gsPriv.get(0x12001000) || 0n) | 8n; // VSINT
+    this.intcStat |= (1 << 2);
+    const csr = (this.gsPriv.get(0x12001000) || 0n) | 8n;
     this.gsPriv.set(0x12001000, csr);
     for (const t of this.timers) {
       t.count = (t.count + 262) & 0xFFFF;
@@ -99,10 +113,12 @@ class PS2Hardware {
     this.vtxQueue = [];
     this.fbOffset = { x: 0, y: 0 };
     this.texTransfer.active = false;
+    this.texTransfer.pxIdx = 0;
     this.intcStat = 0;
     this.intcMask = 0;
     for (const t of this.timers) { t.count = 0; t.mode = 0; t.comp = 0; t.hold = 0; }
     this.dmac.clear();
+    this.touchButtons.clear();
     this._gifBuf = null;
     this.gifState = null;
     this.clearScreen('#050814');
@@ -125,9 +141,8 @@ class PS2Hardware {
     }
     if (p === 0x1000F000) return this.intcStat;
     if (p === 0x1000F010) return this.intcMask;
-    // PAD status / data (mapeo de conveniencia en 0x1F801040..0x1F80104E)
     if (p === 0x1F801040) return this.getPadButtonsMask();
-    if (p === 0x1F801044) return 0x0007; // READY + TXRDY + RXRDY
+    if (p === 0x1F801044) return 0x0007;
     if (p >= 0x10008000 && p < 0x1000F000) return this.dmac.get(p) || 0;
     return 0;
   }
@@ -225,16 +240,16 @@ class PS2Hardware {
     }
 
     const st = this.gifState;
-    if (st.flg === 2) { // IMAGE mode: 128 bits de píxeles RGBA32 directos
+    if (st.flg === 2) {
       this.consumeImageQword(lo, hi);
       st.rem--;
       return;
     }
 
-    if (st.flg === 0) { // PACKED
+    if (st.flg === 0) {
       const regId = Number((st.regs >> BigInt(st.regIdx * 4)) & 0xFn);
       this.handlePackedReg(regId, lo, hi);
-    } else if (st.flg === 1) { // REGLIST
+    } else if (st.flg === 1) {
       const regId0 = Number((st.regs >> BigInt(st.regIdx * 4)) & 0xFn);
       this.writeGsInternal(regId0, lo);
       st.regIdx = (st.regIdx + 1) % st.nreg;
@@ -274,18 +289,18 @@ class PS2Hardware {
   }
 
   handlePackedReg(regId, lo, hi) {
-    if (regId === 0x0E) { // A+D
+    if (regId === 0x0E) {
       const addr = Number(hi & 0xFFn);
       this.writeGsInternal(addr, lo);
-    } else if (regId === 0x00) { // PRIM
+    } else if (regId === 0x00) {
       this.writeGsInternal(0x00, lo & 0x7FFn);
-    } else if (regId === 0x01) { // RGBAQ
+    } else if (regId === 0x01) {
       const r = Number(lo & 0xFFn);
       const g = Number((lo >> 32n) & 0xFFn);
       const b = Number(hi & 0xFFn);
       const a = Number((hi >> 32n) & 0xFFn);
       this.rgba = { r, g, b, a };
-    } else if (regId === 0x04 || regId === 0x05) { // XYZF2 / XYZ2
+    } else if (regId === 0x04 || regId === 0x05) {
       const x = Number(lo & 0xFFFFn);
       const y = Number((lo >> 32n) & 0xFFFFn);
       this.pushVertex(x, y);
@@ -294,40 +309,40 @@ class PS2Hardware {
 
   writeGsInternal(addr, data) {
     this.gsRegs.set(addr, data);
-    if (addr === 0x00) { // PRIM
+    if (addr === 0x00) {
       this.prim = Number(data & 7n);
       this.gouraud = Boolean((data >> 3n) & 1n);
       this.vtxQueue = [];
-    } else if (addr === 0x01) { // RGBAQ
+    } else if (addr === 0x01) {
       this.rgba = {
         r: Number(data & 0xFFn),
         g: Number((data >> 8n) & 0xFFn),
         b: Number((data >> 16n) & 0xFFn),
         a: Number((data >> 24n) & 0xFFn),
       };
-    } else if (addr === 0x04 || addr === 0x05) { // XYZF2 / XYZ2
+    } else if (addr === 0x04 || addr === 0x05) {
       const x = Number(data & 0xFFFFn);
       const y = Number((data >> 16n) & 0xFFFFn);
       this.pushVertex(x, y);
-    } else if (addr === 0x18 || addr === 0x19) { // XYOFFSET_1 / XYOFFSET_2
+    } else if (addr === 0x18 || addr === 0x19) {
       this.fbOffset = {
         x: Number(data & 0xFFFFn) >> 4,
         y: Number((data >> 32n) & 0xFFFFn) >> 4,
       };
-    } else if (addr === 0x50) { // BITBLTBUF
+    } else if (addr === 0x50) {
       this.texTransfer.srcWidth = Number((data >> 16n) & 0x3Fn) || 1;
       this.texTransfer.srcPsm = Number((data >> 24n) & 0x3Fn);
       this.texTransfer.dstWidth = Number((data >> 48n) & 0x3Fn) || 1;
       this.texTransfer.dstPsm = Number((data >> 56n) & 0x3Fn);
-    } else if (addr === 0x51) { // TRXPOS
+    } else if (addr === 0x51) {
       this.texTransfer.dstX = Number((data >> 32n) & 0x7FFn);
       this.texTransfer.dstY = Number((data >> 48n) & 0x7FFn);
-    } else if (addr === 0x52) { // TRXREG
+    } else if (addr === 0x52) {
       this.texTransfer.width = Number(data & 0xFFFn);
       this.texTransfer.height = Number((data >> 32n) & 0xFFFn);
-    } else if (addr === 0x53) { // TRXDIR
+    } else if (addr === 0x53) {
       const dir = Number(data & 3n);
-      this.texTransfer.active = (dir === 0); // Host -> Local
+      this.texTransfer.active = (dir === 0);
       this.texTransfer.pxIdx = 0;
     }
   }
@@ -368,22 +383,22 @@ class PS2Hardware {
     this.vtxQueue.push({ x, y, c });
 
     const ctx = this.ctx;
-    if (this.prim === 0 && this.vtxQueue.length === 1) { // Point
+    if (this.prim === 0 && this.vtxQueue.length === 1) {
       const v = this.vtxQueue.pop();
       ctx.fillStyle = this._rgbaCss(v.c);
       ctx.fillRect(v.x, v.y, 2, 2);
-    } else if (this.prim === 1 && this.vtxQueue.length === 2) { // Line
+    } else if (this.prim === 1 && this.vtxQueue.length === 2) {
       const [v0, v1] = this.vtxQueue.splice(0, 2);
       ctx.strokeStyle = this._rgbaCss(v1.c);
       ctx.beginPath(); ctx.moveTo(v0.x, v0.y); ctx.lineTo(v1.x, v1.y); ctx.stroke();
-    } else if (this.prim === 3 && this.vtxQueue.length === 3) { // Triangle
+    } else if (this.prim === 3 && this.vtxQueue.length === 3) {
       const [v0, v1, v2] = this.vtxQueue.splice(0, 3);
       if (this.gouraud) this._drawGouraudTriangle(v0, v1, v2);
       else {
         ctx.fillStyle = this._rgbaCss(v2.c);
         ctx.beginPath(); ctx.moveTo(v0.x, v0.y); ctx.lineTo(v1.x, v1.y); ctx.lineTo(v2.x, v2.y); ctx.closePath(); ctx.fill();
       }
-    } else if (this.prim === 6 && this.vtxQueue.length === 2) { // Sprite
+    } else if (this.prim === 6 && this.vtxQueue.length === 2) {
       const [v0, v1] = this.vtxQueue.splice(0, 2);
       ctx.fillStyle = this._rgbaCss(v1.c);
       ctx.fillRect(Math.min(v0.x, v1.x), Math.min(v0.y, v1.y), Math.abs(v1.x - v0.x), Math.abs(v1.y - v0.y));
