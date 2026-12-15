@@ -509,4 +509,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-    }
+      }
