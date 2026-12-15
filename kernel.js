@@ -1,4 +1,5 @@
-// Kernel HLE del EE con DMAC completo, scheduler cooperativo y hardware simulado.
+// Kernel HLE del EE con DMAC completo (normal + chain), VIF1, scheduler cooperativo
+// y hardware simulado.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -77,6 +78,114 @@ function createKernel(cpu, log) {
   const uword = (addr) => cpu.dv.getUint32(cpu.phys(addr, 4), true);
   const hwWrite = (off, v) => cpu.hwDv.setUint32(off & (HW_SIZE - 1), v >>> 0, true);
 
+  // --- VIF1 estado ---
+  const vif1 = {
+    base: 0, ofst: 0, itop: 0, mode: 0, mask: 0, row: 0, col: 0, cycl: 0,
+    pendingUnpack: null,
+  };
+
+  // --- VIF1: decodifica y ejecuta un comando ---
+  function vif1ExecCommand(cmd) {
+    const baseCmd = cmd & 0x7F;
+    if (baseCmd >= 0x60) {
+      // UNPACK: los datos vienen de pendingUnpack
+      const pu = vif1.pendingUnpack;
+      if (!pu) return;
+      const vn = (cmd >>> 2) & 3;
+      const flg = (cmd >>> 4) & 3;
+      const num = (cmd >>> 8) & 0xFF;
+      const count = num === 0 ? 256 : num;
+      const elemSize = flg === 0 ? 4 : (flg === 1 ? 2 : 1);
+      const numElems = vn === 0 ? 4 : (vn === 1 ? 3 : (vn === 2 ? 2 : 1));
+      const totalBytes = count * numElems * elemSize;
+      const src = pu.buf;
+      const needed = Math.min(totalBytes, src.length);
+      if (typeof VU1 !== 'undefined' && VU1.mem) {
+        let addr = (vif1.base + vif1.ofst) & (VU1.memSize - 1);
+        for (let i = 0; i < needed; i++) {
+          VU1.mem[(addr + i) & (VU1.memSize - 1)] = src[i];
+        }
+        log('  VIF1 UNPACK: ' + count + ' x ' + numElems + 'x' + (elemSize*8) +
+            '-bit = ' + needed + ' bytes -> VU1.mem[0x' + hx(vif1.base + vif1.ofst) + ']');
+      }
+      vif1.ofst += needed;
+      vif1.pendingUnpack = null;
+      return;
+    }
+    switch (baseCmd) {
+      case 0x00: break;
+      case 0x01: vif1.cycl = cmd; break;
+      case 0x02: vif1.itop = cmd; break;
+      case 0x03: vif1.mode = cmd & 3; break;
+      case 0x04: vif1.mask = cmd; break;
+      case 0x05: vif1.row = cmd; break;
+      case 0x06: vif1.col = cmd; break;
+      case 0x08: case 0x09: vif1.itop = cmd; break;
+      case 0x10: log('  VIF1 FLUSH'); break;
+      case 0x11: log('  VIF1 FLUSHEND'); break;
+      case 0x13: {
+        log('  VIF1 MSCAL: ejecutando microprograma VU1');
+        if (typeof VU1 !== 'undefined' && VU1.execLower) {
+          for (let pc = 0; pc < 128; pc++) {
+            const ins = VU1.memRead(pc * 4, 4);
+            if (ins === 0) break;
+            VU1.execLower(ins);
+          }
+        }
+        break;
+      }
+      case 0x14: {
+        log('  VIF1 MSCALF: ejecutando microprograma VU1 desde 0x' + hx(VU1.vi[1]));
+        if (typeof VU1 !== 'undefined' && VU1.execLower) {
+          for (let pc = 0; pc < 128; pc++) {
+            const ins = VU1.memRead((VU1.vi[1] + pc * 4) & (VU1.memSize - 1), 4);
+            if (ins === 0) break;
+            VU1.execLower(ins);
+          }
+        }
+        break;
+      }
+      case 0x15: break;
+      case 0x17: vif1.base = cmd; vif1.ofst = 0; break;
+      case 0x18: vif1.ofst = cmd; break;
+      default:
+        log('  VIF1: comando 0x' + baseCmd.toString(16) + ' no implementado');
+        break;
+    }
+  }
+
+  function vif1ReceiveWord(word) {
+    if (vif1.pendingUnpack) {
+      vif1.pendingUnpack.buf.push(
+        word & 0xFF, (word >>> 8) & 0xFF, (word >>> 16) & 0xFF, (word >>> 24) & 0xFF
+      );
+      vif1.pendingUnpack.remaining--;
+      if (vif1.pendingUnpack.remaining <= 0) {
+        vif1ExecCommand(vif1.pendingUnpack.cmd);
+      }
+      return;
+    }
+    const baseCmd = word & 0x7F;
+    if (baseCmd >= 0x60) {
+      const num = (word >>> 8) & 0xFF;
+      const vn = (word >>> 2) & 3;
+      const flg = (word >>> 4) & 3;
+      const elemSize = flg === 0 ? 4 : (flg === 1 ? 2 : 1);
+      const numElems = vn === 0 ? 4 : (vn === 1 ? 3 : (vn === 2 ? 2 : 1));
+      const count = num === 0 ? 256 : num;
+      const totalBytes = count * numElems * elemSize;
+      const totalWords = Math.ceil(totalBytes / 4);
+      vif1.pendingUnpack = {
+        cmd: word, buf: [], remaining: totalWords,
+      };
+      log('  VIF1 UNPACK cmd=0x' + hx(word) + ' count=' + count + ' words=' + totalWords);
+    } else if (baseCmd === 0x08 || baseCmd === 0x09) {
+      vif1ExecCommand(word);
+    } else {
+      vif1ExecCommand(word);
+    }
+  }
+
   function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
     if (ch === 2) {
       log('  GIF word 0x' + (w0>>>0).toString(16).padStart(8,'0'));
@@ -90,6 +199,10 @@ function createKernel(cpu, log) {
         GS.writeGif(0x60, w3);
       }
     } else if (ch === 1) {
+      vif1ReceiveWord(w0);
+      vif1ReceiveWord(w1);
+      vif1ReceiveWord(w2);
+      vif1ReceiveWord(w3);
       k.vif1Stat = (k.vif1Stat + 1) >>> 0;
     }
   }
@@ -398,6 +511,8 @@ function createKernel(cpu, log) {
       });
       SCHED.threads.length = 0;
       SCHED.current = null;
+      vif1.base = 0; vif1.ofst = 0; vif1.itop = 0;
+      vif1.mode = 0; vif1.pendingUnpack = null;
     },
     state() { return k; },
     dmacState() {
