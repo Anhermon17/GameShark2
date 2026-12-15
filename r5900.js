@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) robusto para bring-up HLE: 64 bits, FPU, traps, cargas/tiendas no alineadas, MMI/HI1-LO1 y bus HLE seguro.
+// Núcleo del Emotion Engine (MIPS R5900) con traza de últimos 12 pasos y diagnóstico al salir de RAM.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v14 Robust HLE (LD 0x2f + HI1/LO1 + MADD + Safe MMIO Stub)';
+const R5900_VERSION = 'R5900 v15 Trace + Strict/HLE Toggle';
 
 class R5900 {
   constructor() {
@@ -17,7 +17,8 @@ class R5900 {
     this.cop0 = new Uint32Array(32);
     this.syscall = null;
     this.hw = null;
-    this.hleLoose = true;
+    this.hleLoose = false;
+    this.trace = [];
     this.reset(0);
   }
 
@@ -29,6 +30,7 @@ class R5900 {
     this.fcc = false;
     this.hi = 0; this.lo = 0;
     this.hi1 = 0; this.lo1 = 0;
+    this.trace = [];
     this.pc = entry >>> 0;
     this.npc = (entry + 4) >>> 0;
     this.halted = false;
@@ -63,7 +65,7 @@ class R5900 {
     if (p < RAM_SIZE) return this.dv.getUint8(p);
     if (this.hw) return this.hw.read(p, 1) & 0xFF;
     if (this.hleLoose) return 0;
-    throw new Error('Lectura 8-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Lectura 8-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   read16(addr) {
@@ -71,7 +73,7 @@ class R5900 {
     if (p + 2 <= RAM_SIZE) return this.dv.getUint16(p, true);
     if (this.hw) return this.hw.read(p, 2) & 0xFFFF;
     if (this.hleLoose) return 0;
-    throw new Error('Lectura 16-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Lectura 16-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   read32(addr) {
@@ -79,7 +81,7 @@ class R5900 {
     if (p + 4 <= RAM_SIZE) return this.dv.getInt32(p, true);
     if (this.hw) return this.hw.read(p, 4) | 0;
     if (this.hleLoose) return 0;
-    throw new Error('Lectura 32-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Lectura 32-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   read64(addr) {
@@ -87,7 +89,7 @@ class R5900 {
     if (p + 8 <= RAM_SIZE) return this.dv.getBigInt64(p, true);
     if (this.hw) return BigInt.asIntN(64, BigInt(this.hw.read64(p)));
     if (this.hleLoose) return 0n;
-    throw new Error('Lectura 64-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Lectura 64-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   write8(addr, v) {
@@ -95,7 +97,7 @@ class R5900 {
     if (p < RAM_SIZE) { this.dv.setUint8(p, v); return; }
     if (this.hw) { this.hw.write(p, v & 0xFF, 1); return; }
     if (this.hleLoose) return;
-    throw new Error('Escritura 8-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Escritura 8-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   write16(addr, v) {
@@ -103,7 +105,7 @@ class R5900 {
     if (p + 2 <= RAM_SIZE) { this.dv.setUint16(p, v, true); return; }
     if (this.hw) { this.hw.write(p, v & 0xFFFF, 2); return; }
     if (this.hleLoose) return;
-    throw new Error('Escritura 16-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Escritura 16-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   write32(addr, v) {
@@ -111,7 +113,7 @@ class R5900 {
     if (p + 4 <= RAM_SIZE) { this.dv.setInt32(p, v, true); return; }
     if (this.hw) { this.hw.write(p, v >>> 0, 4); return; }
     if (this.hleLoose) return;
-    throw new Error('Escritura 32-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Escritura 32-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   write64(addr, v) {
@@ -119,7 +121,7 @@ class R5900 {
     if (p + 8 <= RAM_SIZE) { this.dv.setBigUint64(p, BigInt.asUintN(64, BigInt(v)), true); return; }
     if (this.hw) { this.hw.write64(p, BigInt.asUintN(64, BigInt(v))); return; }
     if (this.hleLoose) return;
-    throw new Error('Escritura 64-bit sin mapear: 0x' + hex(addr));
+    throw new Error('Escritura 64-bit sin mapear: 0x' + hex(addr) + ' en PC 0x' + hex(this.pc));
   }
 
   unimplemented(ins, pc) {
@@ -136,11 +138,30 @@ class R5900 {
     );
   }
 
+  dumpTrace() {
+    return this.trace.map(t =>
+      `PC=0x${hex(t.pc)} INS=0x${hex(t.ins)} RA=0x${hex(t.ra)} SP=0x${hex(t.sp)} A0=0x${hex(t.a0)}`
+    ).join('\n');
+  }
+
   step() {
     const pc = this.pc;
     const p = this.phys(pc);
-    if (p + 4 > RAM_SIZE) throw new Error('PC fuera de RAM: 0x' + hex(pc));
+    if (p + 4 > RAM_SIZE) {
+      const info = this.dumpTrace();
+      if (typeof console !== 'undefined') console.error('PC fuera de RAM:\n' + info);
+      throw new Error('PC fuera de RAM: 0x' + hex(pc) + ' | Últimos:\n' + info);
+    }
     const ins = this.dv.getUint32(p, true);
+    this.trace.push({
+      pc: pc >>> 0,
+      ins: ins >>> 0,
+      ra: this.get(31) >>> 0,
+      sp: this.get(29) >>> 0,
+      a0: this.get(4) >>> 0
+    });
+    if (this.trace.length > 12) this.trace.shift();
+
     this.pc = this.npc;
     this.npc = (this.npc + 4) >>> 0;
     this.steps++;
@@ -204,7 +225,7 @@ class R5900 {
       }
       case 0x20: this.set(rt, (this.read8(a + simm) << 24) >> 24); break;
       case 0x21: this.set(rt, (this.read16(a + simm) << 16) >> 16); break;
-      case 0x22: { // LWL
+      case 0x22: {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
@@ -222,7 +243,7 @@ class R5900 {
       case 0x23: this.set(rt, this.read32(a + simm)); break;
       case 0x24: this.set(rt, this.read8(a + simm) & 0xFF); break;
       case 0x25: this.set(rt, this.read16(a + simm) & 0xFFFF); break;
-      case 0x26: { // LWR
+      case 0x26: {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
@@ -240,7 +261,7 @@ class R5900 {
       case 0x27: this.set(rt, this.read32(a + simm)); break;
       case 0x28: this.write8(a + simm, b); break;
       case 0x29: this.write16(a + simm, b); break;
-      case 0x2A: { // SWL
+      case 0x2A: {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
@@ -252,8 +273,8 @@ class R5900 {
         break;
       }
       case 0x2B: this.write32(a + simm, b); break;
-      case 0x2D: this.set64(rd, this.get64(rs) + this.get64(rt)); break; // DADDU (op 0x2d)
-      case 0x2E: { // SWR
+      case 0x2D: this.set64(rd, this.get64(rs) + this.get64(rt)); break;
+      case 0x2E: {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
@@ -263,7 +284,7 @@ class R5900 {
         }
         break;
       }
-      case 0x2F: this.set64(rt, this.read64(a + simm)); break; // LD (op 0x2f)
+      case 0x2F: this.set64(rt, this.read64(a + simm)); break;
       case 0x31: {
         const bits = this.read32(a + simm) >>> 0;
         const buf = new ArrayBuffer(4);
@@ -278,7 +299,7 @@ class R5900 {
         this.write32(a + simm, new DataView(buf).getUint32(0, true));
         break;
       }
-      case 0x3A: { // SDC1
+      case 0x3A: {
         const addr = (a + simm) | 0;
         const buf = new ArrayBuffer(8);
         const view = new DataView(buf);
@@ -295,25 +316,25 @@ class R5900 {
 
   mmiOp(ins, pc, rs, rt, rd, sh, a, b) {
     const fn = ins & 63;
-    if (fn === 0x00) { // MADD
+    if (fn === 0x00) {
       const acc = (BigInt(this.hi) << 32n) | BigInt(this.lo >>> 0);
       const res = acc + BigInt(a) * BigInt(b);
       this.lo = Number(BigInt.asIntN(32, res));
       this.hi = Number(BigInt.asIntN(32, res >> 32n));
       this.set(rd, this.lo);
-    } else if (fn === 0x01) { // MADDU
+    } else if (fn === 0x01) {
       const acc = (BigInt(this.hi >>> 0) << 32n) | BigInt(this.lo >>> 0);
       const res = acc + BigInt(a >>> 0) * BigInt(b >>> 0);
       this.lo = Number(BigInt.asIntN(32, res));
       this.hi = Number(BigInt.asIntN(32, res >> 32n));
       this.set(rd, this.lo);
-    } else if (fn === 0x10) { // MFHI1
+    } else if (fn === 0x10) {
       this.set(rd, this.hi1);
-    } else if (fn === 0x11) { // MTHI1
+    } else if (fn === 0x11) {
       this.hi1 = a;
-    } else if (fn === 0x12) { // MFLO1
+    } else if (fn === 0x12) {
       this.set(rd, this.lo1);
-    } else if (fn === 0x13) { // MTLO1
+    } else if (fn === 0x13) {
       this.lo1 = a;
     } else {
       this.unimplemented(ins, pc);
@@ -323,7 +344,7 @@ class R5900 {
   special(ins, pc, rs, rt, rd, sh, a, b) {
     switch (ins & 63) {
       case 0x00: this.set(rd, b << sh); break;
-      case 0x01: { // MOVF / MOVT
+      case 0x01: {
         const isMovt = ((rt >>> 16) & 1) === 1;
         const cond = isMovt ? this.fcc : !this.fcc;
         if (cond) this.set(rd, a);
@@ -367,12 +388,12 @@ class R5900 {
       case 0x2B: this.set(rd, (a >>> 0) < (b >>> 0) ? 1 : 0); break;
       case 0x2C: case 0x2D: this.set64(rd, this.get64(rs) + this.get64(rt)); break;
       case 0x2E: case 0x2F: this.set64(rd, this.get64(rs) - this.get64(rt)); break;
-      case 0x30: if (a >= b) this.trap('TGE', pc, a, b); break;                // TGE
-      case 0x31: if ((a >>> 0) >= (b >>> 0)) this.trap('TGEU', pc, a, b); break; // TGEU
-      case 0x32: if (a < b) this.trap('TLT', pc, a, b); break;                 // TLT
-      case 0x33: if ((a >>> 0) < (b >>> 0)) this.trap('TLTU', pc, a, b); break; // TLTU
-      case 0x34: if (a === b) this.trap('TEQ', pc, a, b); break;               // TEQ
-      case 0x36: if (a !== b) this.trap('TNE', pc, a, b); break;               // TNE
+      case 0x30: if (a >= b) this.trap('TGE', pc, a, b); break;
+      case 0x31: if ((a >>> 0) >= (b >>> 0)) this.trap('TGEU', pc, a, b); break;
+      case 0x32: if (a < b) this.trap('TLT', pc, a, b); break;
+      case 0x33: if ((a >>> 0) < (b >>> 0)) this.trap('TLTU', pc, a, b); break;
+      case 0x34: if (a === b) this.trap('TEQ', pc, a, b); break;
+      case 0x36: if (a !== b) this.trap('TNE', pc, a, b); break;
       case 0x38: this.set64(rd, this.get64(rt) << BigInt(sh)); break;
       case 0x3A: this.set64(rd, BigInt.asUintN(64, this.get64(rt)) >> BigInt(sh)); break;
       case 0x3B: this.set64(rd, this.get64(rt) >> BigInt(sh)); break;
@@ -392,7 +413,7 @@ class R5900 {
       this.pc = this.cop0[14] >>> 0;
       this.npc = (this.pc + 4) >>> 0;
     } else if (rs >= 0x10) {
-      // Operación de control COP0 ignorada en modo HLE
+      // Operación COP0 ignorada en HLE
     } else this.unimplemented(ins, pc);
   }
 
@@ -420,14 +441,14 @@ class R5900 {
         new DataView(buf).setInt32(0, Math.trunc(fs), true);
         this.fpr[sh] = new DataView(buf).getFloat32(0, true);
       } else {
-        // Operación COP1 (S) tolerada en modo HLE básico
+        // Operación COP1 (S) tolerada en HLE
       }
     } else if (rs === 0x14 && fn === 0x20) {
       const buf = new ArrayBuffer(4);
       new DataView(buf).setFloat32(0, this.fpr[rd], true);
       this.fpr[sh] = new DataView(buf).getInt32(0, true);
     } else if (rs >= 0x10) {
-      // Operación COP1 (S/W/L/PS) tolerada en modo HLE básico
+      // Operación COP1 tolerada en HLE
     } else this.unimplemented(ins, pc);
   }
 
