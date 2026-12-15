@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con traza, carga segura de ELF y rastreo de escrituras en 0x00100000-0x0010ffff.
+// Núcleo del Emotion Engine (MIPS R5900) con traza, carga segura de ELF y detector de escrituras de payload.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v20 Low-RAM Write Watch + PH Dump';
+const R5900_VERSION = 'R5900 v21 Payload Write Watch + Trace';
 
 class R5900 {
   constructor() {
@@ -19,7 +19,8 @@ class R5900 {
     this.hw = null;
     this.hleLoose = false;
     this.trace = [];
-    this._lowWrites = 0;
+    this._payloadWrites = 0;
+    this._payloadRegions = new Map();
     this.reset(0);
   }
 
@@ -32,7 +33,8 @@ class R5900 {
     this.hi = 0; this.lo = 0;
     this.hi1 = 0; this.lo1 = 0;
     this.trace = [];
-    this._lowWrites = 0;
+    this._payloadWrites = 0;
+    this._payloadRegions.clear();
     this.pc = entry >>> 0;
     this.npc = (entry + 4) >>> 0;
     this.halted = false;
@@ -40,15 +42,38 @@ class R5900 {
     this.set(29, RAM_SIZE - 0x1000);
   }
 
-  logTargetWrite(p, size, val) {
-    if (p >= 0x00100000 && p <= 0x0010ffff && this.steps < 20000000) {
-      if (this._lowWrites < 20) {
-        this._lowWrites++;
-        if (typeof console !== 'undefined') {
-          console.log(`[WRITE ${size}B @0x${hex(p)}] = 0x${hex(val)} desde PC=0x${hex(this.pc)}`);
-        }
+  logPayloadWrite(p, size, val) {
+    // Ignoramos el propio segmento ELF inicial (0x01c8b920..0x01d05d60) y el stack alto (>= 0x01fd0000)
+    const inElfSeg = p >= 0x01c8b920 && p < 0x01d05d60;
+    const inStack = p >= 0x01fd0000;
+    if (inElfSeg || inStack) return;
+
+    const bucket = (p >>> 16) << 16; // bloques de 64 KB
+    const rec = this._payloadRegions.get(bucket) || { count: 0, min: p, max: p, firstPc: this.pc };
+    rec.count++;
+    if (p < rec.min) rec.min = p;
+    if (p > rec.max) rec.max = p;
+    this._payloadRegions.set(bucket, rec);
+
+    if (this._payloadWrites < 25) {
+      this._payloadWrites++;
+      if (typeof console !== 'undefined') {
+        console.log(`[PAYLOAD WRITE ${size}B @0x${hex(p)}] = 0x${hex(val)} PC=0x${hex(this.pc)} step=${this.steps}`);
       }
     }
+  }
+
+  dumpPayloadSummary() {
+    if (this._payloadRegions.size === 0) {
+      return '[PAYLOAD SUMMARY] Cero escrituras fuera del segmento ELF inicial y stack.';
+    }
+    const lines = ['[PAYLOAD SUMMARY - bloques 64KB tocados]:'];
+    for (const [bucket, r] of this._payloadRegions.entries()) {
+      lines.push(
+        `  región 0x${hex(bucket)} (0x${hex(r.min)}..0x${hex(r.max)}) writes=${r.count} firstPC=0x${hex(r.firstPc)}`
+      );
+    }
+    return lines.join('\n');
   }
 
   get(r) { return this.gpr[r * 4] | 0; }
@@ -109,7 +134,7 @@ class R5900 {
     const p = this.phys(addr);
     if (p < RAM_SIZE) {
       this.dv.setUint8(p, v);
-      this.logTargetWrite(p, 1, v & 0xFF);
+      this.logPayloadWrite(p, 1, v & 0xFF);
       return;
     }
     if (this.hw) { this.hw.write(p, v & 0xFF, 1); return; }
@@ -121,7 +146,7 @@ class R5900 {
     const p = this.phys(addr);
     if (p + 2 <= RAM_SIZE) {
       this.dv.setUint16(p, v, true);
-      this.logTargetWrite(p, 2, v & 0xFFFF);
+      this.logPayloadWrite(p, 2, v & 0xFFFF);
       return;
     }
     if (this.hw) { this.hw.write(p, v & 0xFFFF, 2); return; }
@@ -133,7 +158,7 @@ class R5900 {
     const p = this.phys(addr);
     if (p + 4 <= RAM_SIZE) {
       this.dv.setInt32(p, v, true);
-      this.logTargetWrite(p, 4, v >>> 0);
+      this.logPayloadWrite(p, 4, v >>> 0);
       return;
     }
     if (this.hw) { this.hw.write(p, v >>> 0, 4); return; }
@@ -146,7 +171,7 @@ class R5900 {
     if (p + 8 <= RAM_SIZE) {
       const u64 = BigInt.asUintN(64, BigInt(v));
       this.dv.setBigUint64(p, u64, true);
-      this.logTargetWrite(p, 8, Number(u64 & 0xFFFFFFFFn) >>> 0);
+      this.logPayloadWrite(p, 8, Number(u64 & 0xFFFFFFFFn) >>> 0);
       return;
     }
     if (this.hw) { this.hw.write64(p, BigInt.asUintN(64, BigInt(v))); return; }
