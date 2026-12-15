@@ -196,7 +196,8 @@ class PS2Hardware {
         const madr = (this.dmac.get(0x1000A010) || 0) & 0x1FFFFFFF;
         const qwc = this.dmac.get(0x1000A020) || 0;
         const mode = (v >> 2) & 3;
-        this.transferGifDma(madr, qwc, mode);
+        const tadr = (this.dmac.get(0x1000A030) || 0) & 0x1FFFFFFF;
+        this.transferGifDma(mode === 1 ? tadr : madr, qwc & 0xFFFF, mode);   // en cadena se parte de TADR, no de MADR
         this.dmac.set(0x1000A000, v & ~0x100);
       }
     }
@@ -226,25 +227,30 @@ class PS2Hardware {
       }
     } else if (mode === 1) {
       let end = false, safety = 0;
-      while (!end && safety++ < 4096) {
+      const stack = [];
+      while (!end && safety++ < 65536) {
         const tagLo = this.cpu.dv.getBigUint64(addr, true);
         const count = Number(tagLo & 0xFFFFn);
         const id = Number((tagLo >> 28n) & 7n);
         const nextAddr = Number((tagLo >> 32n) & 0x7FFFFFFFn);
         addr += 16;
 
-        let src = (id === 3 || id === 4) ? nextAddr : addr;
+        let src = (id === 0 || id === 3 || id === 4) ? nextAddr : addr;   // refe/ref/refs: los datos están en ADDR
         for (let i = 0; i < count; i++) {
           const lo = this.cpu.dv.getBigUint64(src, true);
           const hi = this.cpu.dv.getBigUint64(src + 8, true);
           this.processGifPacket(lo, hi);
           src += 16;
         }
-        if (id === 1) addr = src;
-        else if (id === 2) addr = nextAddr;
-        else if (id === 7 || id === 0) end = true;
+        if (id === 1) addr = src;                    // cnt: el siguiente tag sigue a los datos
+        else if (id === 2) addr = nextAddr;          // next
+        else if (id === 5) { stack.push(src); addr = nextAddr; }          // call
+        else if (id === 6) { if (stack.length) addr = stack.pop(); else end = true; }   // ret
+        else if (id === 7 || id === 0) end = true;   // end / refe
+        // ref (3) y refs (4): el siguiente tag está justo tras este tag
       }
     }
+    this.dmac.set(0x1000E010, ((this.dmac.get(0x1000E010) || 0) | (1 << 2)) >>> 0);   // D_STAT.CIS2: canal GIF terminó
   }
 
   processGifPacket(lo, hi) {
@@ -256,33 +262,36 @@ class PS2Hardware {
       const flg = Number((lo >> 58n) & 3n);
       const nreg = Number((lo >> 60n) & 0xFn) || 16;
       if (pre) this.writeGsInternal(0x00, BigInt(primVal));
-      this.gifState = { rem: nloop * nreg, nreg, regIdx: 0, regs: hi, flg, eop };
+      this.gifState = { rem: flg >= 2 ? nloop : nloop * nreg, nreg, regIdx: 0, regs: hi, flg, eop };   // IMAGE: NLOOP qwords
       return;
     }
 
     const st = this.gifState;
-    if (st.flg === 2) {
+    if (st.flg >= 2) {                       // IMAGE (2) y deshabilitado (3, se comporta como IMAGE)
       this.consumeImageQword(lo, hi);
       st.rem--;
       return;
     }
 
-    if (st.flg === 0) {
+    if (st.flg === 0) {                      // PACKED: un registro por qword
       const regId = Number((st.regs >> BigInt(st.regIdx * 4)) & 0xFn);
       this.handlePackedReg(regId, lo, hi);
-    } else if (st.flg === 1) {
-      const regId0 = Number((st.regs >> BigInt(st.regIdx * 4)) & 0xFn);
-      this.writeGsInternal(regId0, lo);
       st.regIdx = (st.regIdx + 1) % st.nreg;
       st.rem--;
-      if (st.rem > 0) {
-        const regId1 = Number((st.regs >> BigInt(st.regIdx * 4)) & 0xFn);
-        this.writeGsInternal(regId1, hi);
-      }
+      return;
     }
 
+    // REGLIST: dos registros por qword (el último puede ser relleno si el total es impar)
+    const regId0 = Number((st.regs >> BigInt(st.regIdx * 4)) & 0xFn);
+    this.writeGsInternal(regId0, lo);
     st.regIdx = (st.regIdx + 1) % st.nreg;
     st.rem--;
+    if (st.rem > 0) {
+      const regId1 = Number((st.regs >> BigInt(st.regIdx * 4)) & 0xFn);
+      this.writeGsInternal(regId1, hi);
+      st.regIdx = (st.regIdx + 1) % st.nreg;
+      st.rem--;
+    }
   }
 
   consumeImageQword(lo, hi) {
@@ -397,32 +406,37 @@ class PS2Hardware {
     }
   }
 
+  _drawTri(v0, v1, v2) {
+    const ctx = this.ctx;
+    if (this.gouraud) { this._drawGouraudTriangle(v0, v1, v2); return; }
+    ctx.fillStyle = this._rgbaCss(v2.c);
+    ctx.beginPath(); ctx.moveTo(v0.x, v0.y); ctx.lineTo(v1.x, v1.y); ctx.lineTo(v2.x, v2.y); ctx.closePath(); ctx.fill();
+  }
+
+  _drawLine(v0, v1) {
+    const ctx = this.ctx;
+    ctx.strokeStyle = this._rgbaCss(v1.c);
+    ctx.beginPath(); ctx.moveTo(v0.x, v0.y); ctx.lineTo(v1.x, v1.y); ctx.stroke();
+  }
+
   pushVertex(rawX, rawY) {
     const x = (rawX / 16) - this.fbOffset.x;
     const y = (rawY / 16) - this.fbOffset.y;
-    const c = { ...this.rgba };
-    this.vtxQueue.push({ x, y, c });
+    const q = this.vtxQueue;
+    q.push({ x, y, c: { ...this.rgba } });
 
-    const ctx = this.ctx;
-    if (this.prim === 0 && this.vtxQueue.length === 1) {
-      const v = this.vtxQueue.pop();
-      ctx.fillStyle = this._rgbaCss(v.c);
-      ctx.fillRect(v.x, v.y, 2, 2);
-    } else if (this.prim === 1 && this.vtxQueue.length === 2) {
-      const [v0, v1] = this.vtxQueue.splice(0, 2);
-      ctx.strokeStyle = this._rgbaCss(v1.c);
-      ctx.beginPath(); ctx.moveTo(v0.x, v0.y); ctx.lineTo(v1.x, v1.y); ctx.stroke();
-    } else if (this.prim === 3 && this.vtxQueue.length === 3) {
-      const [v0, v1, v2] = this.vtxQueue.splice(0, 3);
-      if (this.gouraud) this._drawGouraudTriangle(v0, v1, v2);
-      else {
-        ctx.fillStyle = this._rgbaCss(v2.c);
-        ctx.beginPath(); ctx.moveTo(v0.x, v0.y); ctx.lineTo(v1.x, v1.y); ctx.lineTo(v2.x, v2.y); ctx.closePath(); ctx.fill();
-      }
-    } else if (this.prim === 6 && this.vtxQueue.length === 2) {
-      const [v0, v1] = this.vtxQueue.splice(0, 2);
-      ctx.fillStyle = this._rgbaCss(v1.c);
-      ctx.fillRect(Math.min(v0.x, v1.x), Math.min(v0.y, v1.y), Math.abs(v1.x - v0.x), Math.abs(v1.y - v0.y));
+    switch (this.prim) {
+      case 0: { const v = q.pop(); this.ctx.fillStyle = this._rgbaCss(v.c); this.ctx.fillRect(v.x, v.y, 2, 2); break; }
+      case 1: if (q.length === 2) { const [v0, v1] = q.splice(0, 2); this._drawLine(v0, v1); } break;
+      case 2: if (q.length === 2) { this._drawLine(q[0], q[1]); q.shift(); } break;              // tira de líneas
+      case 3: if (q.length === 3) { const [v0, v1, v2] = q.splice(0, 3); this._drawTri(v0, v1, v2); } break;
+      case 4: if (q.length === 3) { this._drawTri(q[0], q[1], q[2]); q.shift(); } break;         // tira de triángulos
+      case 5: if (q.length === 3) { this._drawTri(q[0], q[1], q[2]); q.splice(1, 1); } break;    // abanico de triángulos
+      case 6: if (q.length === 2) {
+        const [v0, v1] = q.splice(0, 2);
+        this.ctx.fillStyle = this._rgbaCss(v1.c);
+        this.ctx.fillRect(Math.min(v0.x, v1.x), Math.min(v0.y, v1.y), Math.abs(v1.x - v0.x), Math.abs(v1.y - v0.y));
+      } break;
     }
   }
 }
