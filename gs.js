@@ -1,4 +1,4 @@
-// Rasterizer GS con texturas y color interpolado (Gouraud).
+// Rasterizer GS con texturas y color interpolado.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -191,9 +191,7 @@ const GS = {
     if (typeof cpu === 'undefined') return;
     const { tbp, tw, th, psm, tbw } = this.tex0;
     const base = (tbp & 0x3FFF) * 256;
-    if (!this.tex || this.tex.length !== tw * th) {
-      this.tex = new Uint16Array(tw * th);
-    }
+    if (!this.tex || this.tex.length !== tw * th) this.tex = new Uint16Array(tw * th);
     const W = tw, H = th;
     const ram = cpu.ram;
     for (let y = 0; y < H; y++) {
