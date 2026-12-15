@@ -17,7 +17,6 @@ const SYSCALL_NAMES = {
   0x7B: 'ExecOSD', 0x7E: 'MachineType', 0x7F: 'GetMemorySize',
 };
 
-// Offsets reales de hardware (desde 0x10000000)
 const HW = {
   T0_COUNT: 0x00000, T0_MODE: 0x00010, T0_COMP: 0x00020, T0_HOLD: 0x00030,
   T1_COUNT: 0x00800, T1_MODE: 0x00810, T1_COMP: 0x00820, T1_HOLD: 0x00830,
@@ -35,22 +34,18 @@ const HW = {
   CDVD_BASE: 0x1F4000,
 };
 
-// --- Registros DMAC (offsets desde 0x10000000) ---
 const DMAC = {
-  // Canales especiales (dirección base fija, cada canal ocupa 0x60 bytes)
   CH_BASES: [0x08000, 0x09000, 0x0A000, 0x0B000, 0x0B400, 0x0C000, 0x0C400, 0x0C800, 0x0D000, 0x0D400],
-  // CHCR +0x00, MADR +0x10, QWC +0x20, TADR +0x30, ASR0 +0x40, ASR1 +0x50
-  // Globales
   CTRL: 0x10000, STAT: 0x10010, PCR: 0x10020, SQWC: 0x10030,
   RBSR: 0x10040, RBOR: 0x10050, STADR: 0x10060,
 };
 
 const CHCR = {
-  DIR_FROMMEM: 1,       // bit 0: 1 = from memory (RAM -> periférico)
+  DIR_FROMMEM: 1,
   MOD_NORMAL: 0,
   MOD_CHAIN: 1,
   MOD_ILEAVE: 2,
-  STR: 1 << 8,          // bit 8: start
+  STR: 1 << 8,
 };
 
 const TAG_ID = {
@@ -83,10 +78,13 @@ function createKernel(cpu, log) {
   const uword = (addr) => cpu.dv.getUint32(cpu.phys(addr, 4), true);
   const hwWrite = (off, v) => cpu.hwDv.setUint32(off & (HW_SIZE - 1), v >>> 0, true);
 
-  // --- Envío de un quadword a un periférico ---
   function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
     if (ch === 2) {
-      // GIF (PATH3): cada word es una palabra de datos GIF
+      // GIF (PATH3)
+      console.log('GIF word: 0x' + (w0>>>0).toString(16).padStart(8,'0'));
+      console.log('GIF word: 0x' + (w1>>>0).toString(16).padStart(8,'0'));
+      console.log('GIF word: 0x' + (w2>>>0).toString(16).padStart(8,'0'));
+      console.log('GIF word: 0x' + (w3>>>0).toString(16).padStart(8,'0'));
       if (typeof GS !== 'undefined' && GS.writeGif) {
         GS.writeGif(0x60, w0);
         GS.writeGif(0x60, w1);
@@ -94,15 +92,10 @@ function createKernel(cpu, log) {
         GS.writeGif(0x60, w3);
       }
     } else if (ch === 1) {
-      // VIF1: por ahora solo acumulamos en hw (VIF real vendrá después)
-      // En una implementación completa, aquí se descomprimirían los datos VIF
-      // y se escribirían en VU1.mem o se enviarían a GIF PATH2.
       k.vif1Stat = (k.vif1Stat + 1) >>> 0;
     }
-    // Otros canales: no implementados aún
   }
 
-  // --- Transferencia del DMAC ---
   function dmacTransfer(ch) {
     const c = k.dmacCh[ch];
     if (!c.active) return true;
@@ -111,7 +104,6 @@ function createKernel(cpu, log) {
     const mode = (chcr >>> 2) & 3;
     const isChain = (mode === 1);
 
-    // --- Modo normal ---
     if (!isChain) {
       const qwc = c.qwc;
       if (qwc === 0) {
@@ -138,7 +130,7 @@ function createKernel(cpu, log) {
       return true;
     }
 
-    // --- Modo cadena ---
+    // Modo cadena
     const tagAddr = (c.tadr !== 0 ? c.tadr : c.madr) >>> 0;
     const tagLo = cpu.dv.getUint32(tagAddr, true);
     const tagHi = cpu.dv.getUint32(tagAddr + 4, true);
@@ -150,7 +142,6 @@ function createKernel(cpu, log) {
 
     log('  DMAC ch' + ch + ' chain: tag@' + hx(tagAddr) + ' QWC=' + qwc + ' ID=' + id + ' ADDR=' + hx(addr));
 
-    // Helper para transferir qwc quadwords desde una dirección
     const transferFrom = (dataAddr, count) => {
       for (let i = 0; i < count; i++) {
         const base = dataAddr + i * 16;
@@ -171,7 +162,6 @@ function createKernel(cpu, log) {
         return true;
 
       case TAG_ID.CNT:
-        // CNT: transferir desde la dirección actual de MADR, siguiente tag en ADDR
         if (qwc > 0) {
           transferFrom(c.madr, qwc);
           c.madr = (c.madr + qwc * 16) >>> 0;
@@ -180,7 +170,6 @@ function createKernel(cpu, log) {
         break;
 
       case TAG_ID.NEXT:
-        // NEXT: transferir desde ADDR, siguiente tag en ADDR + qwc*16
         if (qwc > 0) {
           transferFrom(addr, qwc);
           c.tadr = (addr + qwc * 16) >>> 0;
@@ -191,11 +180,7 @@ function createKernel(cpu, log) {
 
       case TAG_ID.REF:
       case TAG_ID.REFS:
-        // REF: transferir desde ADDR, siguiente tag en ADDR + qwc*16
-        // REFS: transferir desde ADDR, siguiente tag en el stack
-        if (qwc > 0) {
-          transferFrom(addr, qwc);
-        }
+        if (qwc > 0) transferFrom(addr, qwc);
         if (id === TAG_ID.REF) {
           c.tadr = (addr + qwc * 16) >>> 0;
         } else {
@@ -205,13 +190,11 @@ function createKernel(cpu, log) {
         break;
 
       case TAG_ID.CALL:
-        // CALL: guardar dirección de retorno, saltar a ADDR
         c.chainStack.push((tagAddr + 16) >>> 0);
         c.tadr = addr;
         break;
 
       case TAG_ID.RET:
-        // RET: sacar dirección del stack
         if (c.chainStack.length > 0) {
           c.tadr = c.chainStack.pop();
         } else {
@@ -223,7 +206,6 @@ function createKernel(cpu, log) {
         break;
 
       case TAG_ID.REFE:
-        // REFE: transferir y terminar
         if (qwc > 0) transferFrom(addr, qwc);
         c.active = false;
         c.chcr &= ~CHCR.STR;
@@ -240,11 +222,9 @@ function createKernel(cpu, log) {
     return false;
   }
 
-  // --- Manejo de escrituras a hardware ---
   function onHwWrite(off, v) {
     off &= (HW_SIZE - 1);
 
-    // 1) Buscar si es un registro de canal DMAC
     for (let ch = 0; ch < 10; ch++) {
       const base = DMAC.CH_BASES[ch];
       if (off >= base && off < base + 0x60) {
@@ -268,7 +248,6 @@ function createKernel(cpu, log) {
       }
     }
 
-    // 2) Registros globales del DMAC
     if (off === DMAC.CTRL) { k.dmacCtrl = v >>> 0; return; }
     if (off === DMAC.STAT) { k.dmacStat &= ~v; return; }
     if (off === DMAC.PCR) { k.dmacPcr = v >>> 0; return; }
@@ -277,7 +256,6 @@ function createKernel(cpu, log) {
     if (off === DMAC.RBOR) { k.dmacRbor = v >>> 0; return; }
     if (off === DMAC.STADR) { k.dmacStadr = v >>> 0; return; }
 
-    // 3) Otros registros de hardware
     if (off === HW.INTC_STAT) k.intr &= ~v;
     else if (off === HW.INTC_MASK) k.intrMask = v;
     else if (off === HW.GS_CSR) k.gsCsr = v;
@@ -296,9 +274,6 @@ function createKernel(cpu, log) {
     else if (off === HW.SIF_CTRL) k.sifCtrl = v;
   }
 
-  // Interceptamos escrituras a hardware para:
-  //  - notificar al kernel (onHwWrite)
-  //  - pasar GIF_DATA y GS privilegiado al GS
   const origWrite32 = cpu.write32.bind(cpu);
   cpu.write32 = function (addr, v) {
     const r = this.region(addr);
@@ -315,7 +290,6 @@ function createKernel(cpu, log) {
     return origWrite32(addr, v);
   };
 
-  // --- Scheduler cooperativo ---
   function saveCurrent() {
     if (!SCHED.current) return;
     const t = k.threads.get(SCHED.current);
@@ -356,7 +330,6 @@ function createKernel(cpu, log) {
     if (next !== undefined) loadThread(next);
   }
 
-  // --- Tabla de syscalls ---
   const H = {
     0x01: () => {},
     0x02: () => { k.vsync = 0; },
@@ -509,4 +482,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-      }
+    }
