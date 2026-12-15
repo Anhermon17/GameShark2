@@ -173,31 +173,34 @@
     emit(LUI(15, 0x1001), ORI(15, 15, 0x2080), SW(9, 15, 0x00));
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
     const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
+    // Triángulo rojo: REG PRIM (0x01), DATA PRIM, REG RGBAQ (0x01+...), DATA color, REG XYZ2×3 EOP
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
-      ADDIU(11, 0, 25), SW(11, 10, 0),
+      ADDIU(11, 0, 9), SW(11, 10, 0),        // REG: nreg=1, reg=RGBAQ(0x01) -> 1 | (1<<3) = 9
       ADDIU(11, 0, 0xFF), SW(11, 10, 0),
       ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
       LUI(11, 0x0064), ORI(11, 11, 100), SW(11, 10, 0),
       LUI(11, 0x0064), ORI(11, 11, 300), SW(11, 10, 0),
       LUI(11, 0x012C), ORI(11, 11, 200), SW(11, 10, 0),
     );
+    // Triángulo verde
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
-      ADDIU(11, 0, 25), SW(11, 10, 0),
+      ADDIU(11, 0, 9), SW(11, 10, 0),
       LUI(11, 0x00FF), SW(11, 10, 0),
       ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
       LUI(11, 0x0064), ORI(11, 11, 400), SW(11, 10, 0),
       LUI(11, 0x0064), ORI(11, 11, 600), SW(11, 10, 0),
       LUI(11, 0x012C), ORI(11, 11, 500), SW(11, 10, 0),
     );
+    // Sprite azul
     const sprReg = 2 | (0x55 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       ADDIU(11, 0, 0), SW(11, 10, 0),
-      ADDIU(11, 0, 25), SW(11, 10, 0),
+      ADDIU(11, 0, 9), SW(11, 10, 0),
       LUI(11, 0x00FF), SW(11, 10, 0),
       ADDIU(11, 0, sprReg & 0xFFFF), SW(11, 10, 0),
       LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
@@ -239,29 +242,40 @@
     emit(LUI(15, 0x1001), ORI(15, 15, 0x2080), SW(9, 15, 0x00));
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
 
+    // TEX0: TBP=0x2000 (0x200000/256), TBW=1, PSM=0 (32-bit), TW=3 (8), TH=3 (8)
     const TEX0 = (0x2000 | (1 << 14) | (0 << 20) | (3 << 26) | (3 << 30)) >>> 0;
+    // REG TEX0 (reg 0x06): nreg=1, regs=0x06 -> 1 | (6<<3) = 0x31 = 49
     emit(
-      ADDIU(11, 0, 57), SW(11, 10, 0),
+      ADDIU(11, 0, 49), SW(11, 10, 0),
       LUI(11, (TEX0 >>> 16) & 0xFFFF), ORI(11, 11, TEX0 & 0xFFFF), SW(11, 10, 0),
     );
 
-    // PRIM = triángulo + TME activado
+    // PRIM: triángulo + TME activado
+    // REG PRIM: nreg=1, regs=0x00 -> 1
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x9000), SW(11, 10, 0),
-      ADDIU(11, 0, 25), SW(11, 10, 0),
+    );
+
+    // REG RGBAQ (reg 0x01): nreg=1, regs=0x01 -> 1 | (1<<3) = 9
+    emit(
+      ADDIU(11, 0, 9), SW(11, 10, 0),
       LUI(11, 0x00FF), SW(11, 10, 0),
     );
 
-    // 3 vértices con UV distinto cada uno
-    const regPair = 2 | (22 << 3) | (5 << 7);
+    // 3 vértices con UV distinto cada uno.
+    // REG [UV(0x03), XYZ2(0x05)]: nreg=2, regs = 0x03 | (0x05 << 4) = 0x53
+    // word = 2 | (0x53 << 3) = 2 | 0x298 = 0x29A
+    const regs = 0x03 | (0x05 << 4);
+    const regPair = 2 | (regs << 3);
+
     // V1: UV (0,0), XYZ (50,50)
     emit(
       ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
       ADDIU(11, 0, 0), SW(11, 10, 0),
       LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
     );
-    // V2: UV (8,0) -> u=128=0x80, v=0
+    // V2: UV (8,0) -> u=128=0x80, v=0 -> 0x00000080
     emit(
       ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
       ADDIU(11, 0, 0x80), SW(11, 10, 0),
@@ -302,7 +316,7 @@
     };
 
     writeReg(1, 0, false); writeWord(0x10000000);
-    writeReg(1, 3, false); writeWord(0x000000FF);
+    writeReg(1, 1, false); writeWord(0x000000FF);  // RGBAQ
     writeReg(3, 0x555, true);
     writeWord((100 << 0) | (100 << 16));
     writeWord((300 << 0) | (100 << 16));
@@ -330,7 +344,7 @@
     cpu.ram.fill(0);
     p = pktAddr;
     writeReg(1, 0, false); writeWord(0x10000000);
-    writeReg(1, 3, false); writeWord(0x000000FF);
+    writeReg(1, 1, false); writeWord(0x000000FF);
     writeReg(3, 0x555, true);
     writeWord((100 << 0) | (100 << 16));
     writeWord((300 << 0) | (100 << 16));
@@ -346,26 +360,18 @@
     log('Prueba DMAC+GIF: paquete en 0x300000 (' + qwc + ' qwords). Triángulo rojo vía DMAC ch2.');
   }
 
-  // Prueba VIF1: UNPACK V4-32 de 1 vector a VU1.mem[0]
   function loadTestVif() {
     const pktAddr = 0x00400000;
-    // Comando UNPACK V4-32, count=1: cmd = 0x60 | (0<<2) | (0<<4) | (0<<6) | (1<<8) = 0x160
     const unpackCmd = 0x60 | (1 << 8);
     const p = pktAddr;
 
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
     emit(LUI(8, 0x1000));
-
-    // Configuramos DMAC ch1 (VIF1): base 0x10009000
     emit(LUI(14, 0x1000), ORI(14, 14, 0x9000));
-    // MADR = 0x400000
     emit(LUI(10, 0x0040), SW(10, 14, 0x10));
-    // QWC = 2 (5 words = 20 bytes = 2 qwords)
     emit(ADDIU(10, 0, 2), SW(10, 14, 0x20));
-    // CHCR = START | DIR_FROMMEM
     emit(ADDIU(10, 0, 0x101), SW(10, 14, 0x00));
-
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
       R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
@@ -374,12 +380,11 @@
     );
 
     cpu.ram.fill(0);
-    // Reconstruir paquete VIF1 después del fill
     cpu.dv.setUint32(p + 0, unpackCmd >>> 0, true);
-    cpu.dv.setUint32(p + 4, 0x3F800000, true);  // 1.0f
-    cpu.dv.setUint32(p + 8, 0x40000000, true);  // 2.0f
-    cpu.dv.setUint32(p + 12, 0x40400000, true); // 3.0f
-    cpu.dv.setUint32(p + 16, 0x3F800000, true); // 1.0f
+    cpu.dv.setUint32(p + 4, 0x3F800000, true);
+    cpu.dv.setUint32(p + 8, 0x40000000, true);
+    cpu.dv.setUint32(p + 12, 0x40400000, true);
+    cpu.dv.setUint32(p + 16, 0x3F800000, true);
 
     prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
     cpu.reset(0x00100000);
