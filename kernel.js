@@ -3,10 +3,12 @@ function createKernel(cpu, log) {
   const state = {
     heapBase: 0x01d05d60,
     heapEnd: 0x01fe0000,
-    mainThreadId: 0
+    mainThreadId: 0,
+    gsCrt: null
   };
 
   function reset() {
+    state.gsCrt = null;
     state.heapBase = 0x01d05d60;
     state.heapEnd = 0x01fe0000;
     state.mainThreadId = 0;
@@ -44,6 +46,20 @@ function createKernel(cpu, log) {
     const code = resolveSyscallCode(cp);
 
     switch (code) {
+      case 0x02: { // SetGsCrt(interlace, mode, ffmd)
+        state.gsCrt = { interlace: cp.get(4), mode: cp.get(5), ffmd: cp.get(6) };
+        cp.set(2, 0);
+        if (log) log('[syscall 0x02 SetGsCrt] interlace=' + cp.get(4) + ' mode=' + cp.get(5) + ' ffmd=' + cp.get(6));
+        break;
+      }
+
+      case 0x04: { // Exit(status)
+        cp.halted = true;
+        cp.haltReason = 'Exit(' + cp.get(4) + ')';
+        if (log) log('[syscall 0x04 Exit] status=' + cp.get(4));
+        break;
+      }
+
       case 0x07: { // ExecPS2(entry, gp, argc, argv)
         const entry = cp.get(4) >>> 0;
         const gp = cp.get(5);
