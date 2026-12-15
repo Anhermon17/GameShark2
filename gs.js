@@ -1,4 +1,5 @@
-// Rasterizer GS con texturas y color interpolado.
+// Rasterizer GS con texturas y color interpolado (Gouraud).
+// Fix: processGifData distingue REG de DATA por contexto (pendingRegs), no por v&7.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -13,7 +14,7 @@ const GS = {
   primType: 0, primCount: 0,
   queue: [], vtxCount: 0,
   frameReady: false, log: null,
-  pendingReg: 0, pendingRegs: [],
+  pendingRegs: [],
   tex0: null, tex1: null, tex2: null, clut: null,
   tex: null, texW: 0, texH: 0, texReady: false,
   texPSM: 0, texTBW: 0,
@@ -43,7 +44,7 @@ const GS = {
     this.rgb = [[0x80,0x80,0x80],[0x80,0x80,0x80],[0x80,0x80,0x80]];
     this.curUV = [0, 0];
     this.frameReady = false;
-    this.pendingReg = 0; this.pendingRegs.length = 0;
+    this.pendingRegs.length = 0;
     this.tex0 = null; this.tex1 = null; this.tex2 = null; this.clut = null;
     this.tex = null; this.texW = 0; this.texH = 0; this.texReady = false;
     this.texPSM = 0; this.texTBW = 0;
@@ -88,24 +89,30 @@ const GS = {
     }
   },
 
+  // FIX: distinguir REG de DATA por contexto (pendingRegs), no por v&7.
   processGifData(v) {
     if (this.verbose && this.log) {
       this.log('GS_DATA 0x' + (v>>>0).toString(16).padStart(8,'0') +
-               ' nreg=' + (v & 7) + ' pendingReg=' + this.pendingReg +
-               ' primType=' + this.primType + ' q=' + this.queue.length);
+               ' pending=' + this.pendingRegs.length + ' primType=' + this.primType + ' q=' + this.queue.length);
     }
+    // Si hay registros pendientes de recibir datos, esta palabra es DATA
+    if (this.pendingRegs.length > 0) {
+      const reg = this.pendingRegs.shift();
+      this.processGifReg(reg, v);
+      return;
+    }
+    // Si no hay registros pendientes, esta palabra es REG
     const nreg = v & 7;
-    if (nreg > 0) {
-      const regs = (v >>> 3) & 0xFFF;
-      const eop = (v >>> 15) & 1;
-      for (let i = 0; i < nreg; i++) {
-        const reg = (regs >>> (i * 4)) & 0xF;
-        this.pendingRegs.push(reg);
-      }
-      this.pendingReg = this.pendingRegs[this.pendingRegs.length - 1] || 0;
-      if (eop) this.pendingRegs.length = 0;
-    } else {
-      this.processGifReg(this.pendingReg, v);
+    const regs = (v >>> 3) & 0xFFF;
+    const eop = (v >>> 15) & 1;
+    for (let i = 0; i < nreg; i++) {
+      const reg = (regs >>> (i * 4)) & 0xF;
+      this.pendingRegs.push(reg);
+    }
+    if (nreg === 0) {
+      // REG con nreg=0: es EOP directo, reseteamos
+      this.pendingRegs.length = 0;
+      this.flushPacket();
     }
   },
 
