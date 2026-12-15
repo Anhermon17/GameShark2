@@ -63,4 +63,235 @@ function createKernel(cpu, log) {
   function onHwWrite(off, v) {
     off &= (HW_SIZE - 1);
     if (off === HW.INTC_STAT) k.intr &= ~v;
-    else if (off === HW.INTC
+    else if (off === HW.INTC_MASK) k.intrMask = v;
+    else if (off === HW.DMAC_STAT) k.dmacStat &= ~v;
+    else if (off === HW.DMAC_CTRL) k.dmacCtrl = v;
+    else if (off === HW.GS_CSR) k.gsCsr = v;
+    else if (off === HW.GS_IMR) k.gsImr = v;
+    else if (off === HW.GS_PMODE) k.gsPmode = v;
+    else if (off === HW.GS_SMODE1) k.gsSmode1 = v;
+    else if (off === HW.GS_SMODE2) k.gsSmode2 = v;
+    else if (off === HW.GS_BGCOLOR) k.gsBgcolor = v;
+    else if (off === HW.VIF0_STAT) k.vif0Stat = v;
+    else if (off === HW.VIF1_STAT) k.vif1Stat = v;
+    else if (off === HW.GIF_STAT) k.gifStat = v;
+    else if (off === HW.SIF_MSCOM) k.sifMscom = v;
+    else if (off === HW.SIF_SMCOM) k.sifSmcom = v;
+    else if (off === HW.SIF_MSFLG) k.sifMsflg |= v;
+    else if (off === HW.SIF_SMFLG) k.sifSmflg |= v;
+    else if (off === HW.SIF_CTRL) k.sifCtrl = v;
+    else if (off >= HW.DMAC_CH0 && off < HW.DMAC_CH0 + 10 * 0x10) {
+      const ch = ((off - HW.DMAC_CH0) / 0x10) | 0, reg = (off - HW.DMAC_CH0) % 0x10;
+      const c = k.dmacCh[ch];
+      if (reg === 0x0) c.madr = v;
+      else if (reg === 0x4) c.bcr = v;
+      else if (reg === 0x8) {
+        c.chcr = v;
+        if (v & 0x100) {
+          log('  DMAC ch' + ch + ': START madr=' + hx(c.madr) + ' bcr=' + hx(c.bcr));
+          k.dmacStat |= (1 << ch);
+          c.chcr &= ~0x100;
+        }
+      }
+    }
+  }
+
+  const origWrite32 = cpu.write32.bind(cpu);
+  cpu.write32 = function (addr, v) {
+    const r = this.region(addr);
+    if (r.kind === 'hw') {
+      if (r.off >= 0x3000 && r.off < 0x4000) {
+        if (typeof GS !== 'undefined' && GS.writeGif) GS.writeGif(r.off - 0x3000, v);
+      } else if (r.off >= 0x12000 && r.off < 0x14000) {
+        if (typeof GS !== 'undefined' && GS.writePriv) GS.writePriv(r.off - 0x12000, v);
+        onHwWrite(r.off, v);
+      } else {
+        onHwWrite(r.off, v);
+      }
+    }
+    return origWrite32(addr, v);
+  };
+
+  function saveCurrent() {
+    if (!SCHED.current) return;
+    const t = k.threads.get(SCHED.current);
+    if (!t) return;
+    t.ctx = {
+      pc: cpu.pc, npc: cpu.npc, hi: cpu.hi, lo: cpu.lo,
+      gpr: cpu.gpr.slice(), fpr: cpu.fpr.slice(),
+    };
+  }
+  function loadThread(id) {
+    const t = k.threads.get(id);
+    if (!t) return;
+    if (!t.ctx) {
+      cpu.pc = t.func >>> 0;
+      cpu.npc = (t.func + 4) >>> 0;
+      cpu.gpr.fill(0);
+      cpu.set(29, (t.stack + t.size) >>> 0);
+      cpu.set(28, t.gp >>> 0);
+      cpu.hi = 0; cpu.lo = 0;
+    } else {
+      cpu.pc = t.ctx.pc; cpu.npc = t.ctx.npc;
+      cpu.hi = t.ctx.hi; cpu.lo = t.ctx.lo;
+      cpu.gpr.set(t.ctx.gpr);
+      cpu.fpr.set(t.ctx.fpr);
+    }
+    SCHED.current = id;
+    k.currentThread = id;
+  }
+  function schedule() {
+    if (SCHED.threads.length === 0) return;
+    saveCurrent();
+    const cur = SCHED.threads.shift();
+    if (cur !== undefined) {
+      const t = k.threads.get(cur);
+      if (t && t.status !== 2) SCHED.threads.push(cur);
+    }
+    const next = SCHED.threads[0];
+    if (next !== undefined) loadThread(next);
+  }
+
+  const H = {
+    0x01: () => {},
+    0x02: () => { k.vsync = 0; },
+    0x04: () => { cpu.halted = true; },
+    0x06: () => { throw new Error('LoadExecPS2: no implementado'); },
+    0x07: () => { throw new Error('ExecPS2: no implementado'); },
+    0x10: () => { k.nextId++; ret(k.nextId - 1); },
+    0x11: () => ret(0),
+    0x12: () => { k.nextId++; ret(k.nextId - 1); },
+    0x13: () => ret(0),
+    0x14: () => { k.intrMask |= (1 << (arg(0) & 15)); ret(1); },
+    0x15: () => { k.intrMask &= ~(1 << (arg(0) & 15)); ret(1); },
+    0x16: () => { k.intrMask |= (1 << (arg(0) & 15)); ret(1); },
+    0x17: () => { k.intrMask &= ~(1 << (arg(0) & 15)); ret(1); },
+    0x18: () => ret(0),
+    0x19: () => ret(0),
+
+    0x20: () => {
+      const p = arg(0), id = k.nextId++;
+      const t = { id, func: uword(p + 4), stack: uword(p + 8), size: uword(p + 12),
+                  prio: word(p + 20), status: 0, gp: word(p + 0),
+                  ctx: null };
+      k.threads.set(id, t);
+      ret(id);
+    },
+    0x21: () => { k.threads.delete(arg(0)); ret(0); },
+    0x22: () => {
+      const id = arg(0), t = k.threads.get(id);
+      if (!t) return ret(-1);
+      t.status = 1;
+      log('  StartThread(' + id + '): func=' + hx(t.func));
+      if (!SCHED.threads.includes(id)) SCHED.threads.push(id);
+      ret(id);
+    },
+    0x23: () => {
+      const vivos = [...k.threads.values()].filter(t => t.status !== 2).length;
+      if (vivos <= 1) { cpu.halted = true; log('  ExitThread: último hilo'); }
+      else log('  ExitThread: quedan ' + (vivos - 1) + ' hilos');
+    },
+    0x24: () => { k.threads.delete(arg(0)); H[0x23](); },
+    0x25: () => { const t = k.threads.get(arg(0)); if (t) t.status = 2; ret(0); },
+    0x29: () => { const t = k.threads.get(arg(0)); if (t) t.prio = arg(1); ret(0); },
+    0x2B: () => ret(0),
+    0x2F: () => ret(k.currentThread),
+    0x30: () => ret(0), 0x31: () => ret(0),
+    0x32: () => { log('  SleepThread: ignorado'); ret(0); },
+    0x33: () => ret(0), 0x35: () => ret(0),
+    0x37: () => ret(0), 0x39: () => ret(0), 0x3B: () => ret(0),
+    0x3C: () => {
+      const stack = arg(1), size = arg(2);
+      k.sp = (stack === 0xFFFFFFFF) ? RAM_SIZE - size : stack + size;
+      k.mainThreadId = k.nextId++;
+      k.currentThread = k.mainThreadId;
+      k.threads.set(k.mainThreadId, { id: k.mainThreadId, status: 1, prio: 0, func: 0,
+                                      stack: k.sp, size, gp: 0, ctx: null });
+      ret(k.mainThreadId);
+    },
+    0x3D: () => {
+      const p = arg(0), size = arg(1);
+      k.heapEnd = (p === 0xFFFFFFFF) ? k.sp : (p + size) >>> 0;
+      ret(k.heapEnd);
+    },
+    0x3E: () => ret(k.heapEnd),
+
+    0x40: () => {
+      const p = arg(0), id = k.nextId++;
+      const init = word(p + 8), count = word(p + 0), max = word(p + 4);
+      const realInit = init !== 0 ? init : count;
+      k.semas.set(id, { count: realInit, max: max || 1 });
+      ret(id);
+    },
+    0x41: () => { k.semas.delete(arg(0)); ret(arg(0)); },
+    0x42: () => { const s = k.semas.get(arg(0)); if (!s) return ret(-1);
+      if (s.count < s.max) s.count++; ret(arg(0)); },
+    0x43: () => H[0x42](),
+    0x44: () => { const s = k.semas.get(arg(0)); if (!s) return ret(-1);
+      if (s.count <= 0) { s.count--; log('  WaitSema(' + arg(0) + '): bloqueo simulado'); }
+      else s.count--;
+      ret(arg(0)); },
+    0x45: () => { const s = k.semas.get(arg(0)); if (s && s.count > 0) { s.count--; ret(arg(0)); } else ret(-1); },
+    0x46: () => H[0x45](),
+
+    0x64: () => {},
+    0x70: () => cpu.set64(2, k.imr),
+    0x71: () => { k.imr = cpu.get64(4); },
+    0x73: () => { k.vsync++; if (k.onVSync) k.onVSync(k.vsync); },
+    0x74: () => {},
+    0x76: () => ret(0),
+    0x77: () => ret(0),
+    0x78: () => ret(0),
+    0x7B: () => { cpu.halted = true; log('  ExecOSD: terminando'); },
+    0x7E: () => ret(0),
+    0x7F: () => ret(RAM_SIZE),
+  };
+
+  function handler(c) {
+    let n = c.get(3), irq = false;
+    if (n < 0) { n = -n; irq = true; }
+    const name = (SYSCALL_NAMES[n] || '?') + (irq ? ' (i)' : '');
+    const args = [0, 1, 2, 3].map((i) => hx(arg(i))).join(' ');
+    const f = H[n];
+    if (!f) throw new Error('Syscall sin implementar: 0x' + n.toString(16) + ' ' + name + ' (a0..a3 = ' + args + ')');
+    f();
+    log('[syscall 0x' + n.toString(16) + ' ' + name + '] a0..a3 = ' + args + ' -> v0 = ' + hx(c.get(2)));
+  }
+
+  return {
+    handler, HW, schedule,
+    reset() {
+      Object.assign(k, {
+        sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
+        intr: 0, intrMask: 0, dmacStat: 0, dmacCtrl: 0,
+        gsPmode: 0, gsSmode1: 0, gsSmode2: 0, gsBgcolor: 0, gsCsr: 0, gsImr: 0,
+        vif0Stat: 0, vif1Stat: 0, gifStat: 0,
+        sifMscom: 0, sifSmcom: 0, sifMsflg: 0, sifSmflg: 0, sifCtrl: 0,
+        vsync: 0,
+      });
+      k.semas.clear(); k.threads.clear();
+      k.timers.forEach(t => { t.count = 0; t.mode = 0; t.comp = 0; t.hold = 0; });
+      k.dmacCh.forEach(c => { c.madr = 0; c.bcr = 0; c.chcr = 0; c.qwc = 0; });
+      SCHED.threads.length = 0;
+      SCHED.current = null;
+    },
+    state() { return k; },
+    tick(n) {
+      for (let i = 0; i < 4; i++) k.timers[i].count = (k.timers[i].count + n) >>> 0;
+      const offs = [HW.T0_COUNT, HW.T1_COUNT, HW.T2_COUNT, HW.T3_COUNT];
+      for (let i = 0; i < 4; i++) hwWrite(offs[i], k.timers[i].count);
+    },
+    run(maxSteps) {
+      const start = cpu.steps;
+      let sinceSwitch = 0;
+      while (!cpu.halted && (cpu.steps - start) < maxSteps) {
+        cpu.step();
+        sinceSwitch++;
+        if (SCHED.threads.length > 1 && sinceSwitch >= SCHED.slice) {
+          schedule();
+          sinceSwitch = 0;
+        }
+      }
+    },
+  };
+}
