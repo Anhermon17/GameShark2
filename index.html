@@ -42,7 +42,7 @@
     <button class="btn primary" id="test" type="button">Demo Gouraud + Textura</button>
     <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
-    <button class="btn" id="run" type="button">Ejecutar (1M)</button>
+    <button class="btn" id="run" type="button">Ejecutar (20M)</button>
     <button class="btn" id="loop" type="button">Bucle 60fps</button>
     <button class="btn" id="reset" type="button">Reiniciar</button>
   </div>
@@ -82,9 +82,9 @@
   <pre id="out"></pre>
 </div>
 
-<script src="r5900.js?v=21"></script>
-<script src="hardware.js?v=21"></script>
-<script src="kernel.js?v=21"></script>
+<script src="r5900.js?v=22"></script>
+<script src="hardware.js?v=22"></script>
+<script src="kernel.js?v=22"></script>
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -214,12 +214,13 @@
   $('reset').onclick = () => { stopLoop(); if (reload) { $('out').textContent = ''; reload(); } show(); };
   $('step').onclick = () => guard(() => cpu.step());
   $('run').onclick = () => guard(() => {
+    const MAX_BATCH = 20000000;
     const n0 = cpu.steps;
-    cpu.run(1000000);
+    cpu.run(MAX_BATCH);
     if (cpu.halted) {
       log('Detenido tras ' + (cpu.steps - n0) + ' pasos.');
     } else {
-      log('Límite de 1.000.000 de pasos alcanzado en PC 0x' + hex(cpu.pc));
+      log('Límite de ' + MAX_BATCH.toLocaleString() + ' pasos alcanzado en PC 0x' + hex(cpu.pc));
       if (typeof cpu.dumpTrace === 'function') {
         log(cpu.dumpTrace());
       }
