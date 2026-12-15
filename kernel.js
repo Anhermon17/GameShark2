@@ -1,4 +1,4 @@
-// Kernel HLE para syscalls del Emotion Engine (PS2) con normalización de códigos y stack seguro en ExecPS2.
+// Kernel HLE para syscalls del Emotion Engine (PS2) con diagnóstico en ExecPS2 y stack seguro.
 function createKernel(cpu, log) {
   const state = {
     heapBase: 0x01d05d60,
@@ -20,6 +20,20 @@ function createKernel(cpu, log) {
     return raw & 0xFF;
   }
 
+  function dumpEntryWords(cp, entry) {
+    if (!log) return;
+    const basePhys = cp.phys(entry);
+    if (basePhys + 32 > RAM_SIZE) {
+      log('[ExecPS2 code @0x' + hex(entry) + ']: fuera de RAM');
+      return;
+    }
+    const words = [];
+    for (let i = 0; i < 8; i++) {
+      words.push('0x' + hex(cp.dv.getUint32(basePhys + i * 4, true)));
+    }
+    log('[ExecPS2 code @0x' + hex(entry) + ']: ' + words.join(' '));
+  }
+
   function handler(cp) {
     const code = resolveSyscallCode(cp);
 
@@ -34,13 +48,11 @@ function createKernel(cpu, log) {
         cp.set(6, argc);
         cp.set(7, argv);
 
-        // Asegura un stack válido dentro de los 32 MB de RAM si sp está en 0 o fuera de rango
         const spPhys = cp.phys(cp.get(29));
         if (!cp.get(29) || spPhys >= RAM_SIZE || spPhys < 0x00100000) {
           cp.set(29, 0x01ff0000);
         }
 
-        // Si ra está en 0, evita que un retorno accidental salte a direcciones basura
         if (!cp.get(31)) {
           cp.set(31, entry);
         }
@@ -49,6 +61,7 @@ function createKernel(cpu, log) {
         cp.npc = (entry + 4) >>> 0;
         cp.set(2, 0);
         if (log) log('[syscall 0x07 ExecPS2] -> entry = 0x' + hex(entry));
+        dumpEntryWords(cp, entry);
         break;
       }
 
