@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con traza, carga segura de ELF y detector de escrituras de payload.
+// Núcleo del Emotion Engine (MIPS R5900) con parada limpia en destino vacío, rastro de saltos y mapa de escrituras.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v21 Payload Write Watch + Trace';
+const R5900_VERSION = 'R5900 v23 ExecPS2 Zero-Guard + Jump Trace';
 
 class R5900 {
   constructor() {
@@ -18,7 +18,9 @@ class R5900 {
     this.syscall = null;
     this.hw = null;
     this.hleLoose = false;
+    this.stopOnZeroJump = true;
     this.trace = [];
+    this.jumps = [];
     this._payloadWrites = 0;
     this._payloadRegions = new Map();
     this.reset(0);
@@ -33,22 +35,41 @@ class R5900 {
     this.hi = 0; this.lo = 0;
     this.hi1 = 0; this.lo1 = 0;
     this.trace = [];
+    this.jumps = [];
     this._payloadWrites = 0;
     this._payloadRegions.clear();
     this.pc = entry >>> 0;
     this.npc = (entry + 4) >>> 0;
     this.halted = false;
+    this.haltReason = '';
     this.steps = 0;
     this.set(29, RAM_SIZE - 0x1000);
   }
 
+  recordJump(kind, fromPc, toAddr, raVal) {
+    this.jumps.push({
+      kind,
+      from: fromPc >>> 0,
+      to: toAddr >>> 0,
+      ra: raVal >>> 0,
+      step: this.steps
+    });
+    if (this.jumps.length > 16) this.jumps.shift();
+  }
+
+  dumpJumps() {
+    if (this.jumps.length === 0) return '[JUMPS] Sin saltos registrados.';
+    return '[JUMPS - últimos 16 saltos]:\n' + this.jumps.map(j =>
+      `  #${j.step} ${j.kind} from=0x${hex(j.from)} -> to=0x${hex(j.to)} (RA=0x${hex(j.ra)})`
+    ).join('\n');
+  }
+
   logPayloadWrite(p, size, val) {
-    // Ignoramos el propio segmento ELF inicial (0x01c8b920..0x01d05d60) y el stack alto (>= 0x01fd0000)
     const inElfSeg = p >= 0x01c8b920 && p < 0x01d05d60;
     const inStack = p >= 0x01fd0000;
     if (inElfSeg || inStack) return;
 
-    const bucket = (p >>> 16) << 16; // bloques de 64 KB
+    const bucket = (p >>> 16) << 16;
     const rec = this._payloadRegions.get(bucket) || { count: 0, min: p, max: p, firstPc: this.pc };
     rec.count++;
     if (p < rec.min) rec.min = p;
@@ -203,11 +224,18 @@ class R5900 {
     const pc = this.pc;
     const p = this.phys(pc);
     if (p + 4 > RAM_SIZE) {
-      const info = this.dumpTrace();
+      const info = this.dumpTrace() + '\n' + this.dumpJumps();
       if (typeof console !== 'undefined') console.error('PC fuera de RAM:\n' + info);
       throw new Error('PC fuera de RAM: 0x' + hex(pc) + ' | Últimos:\n' + info);
     }
     const ins = this.dv.getUint32(p, true);
+
+    if (this.stopOnZeroJump && ins === 0 && this.steps > 5) {
+      this.halted = true;
+      this.haltReason = 'Ejecución detenida en dirección vacía (0x00000000) en PC 0x' + hex(pc);
+      return;
+    }
+
     this.trace.push({
       pc: pc >>> 0,
       ins: ins >>> 0,
@@ -238,12 +266,19 @@ class R5900 {
         else if (rt === 0x0B) { if ((a >>> 0) < (simm >>> 0)) this.trap('TLTIU', pc, a, simm); }
         else if (rt === 0x0C) { if (a === simm) this.trap('TEQI', pc, a, simm); }
         else if (rt === 0x0E) { if (a !== simm) this.trap('TNEI', pc, a, simm); }
-        else if (rt === 0x10) { this.set(31, pc + 8); if (a < 0) this.npc = tgt; }
-        else if (rt === 0x11) { this.set(31, pc + 8); if (a >= 0) this.npc = tgt; }
+        else if (rt === 0x10) { this.set(31, pc + 8); if (a < 0) { this.recordJump('BLTZAL', pc, tgt, pc + 8); this.npc = tgt; } }
+        else if (rt === 0x11) { this.set(31, pc + 8); if (a >= 0) { this.recordJump('BGEZAL', pc, tgt, pc + 8); this.npc = tgt; } }
         else this.unimplemented(ins, pc);
         break;
-      case 0x02: this.npc = jtgt; break;
-      case 0x03: this.set(31, pc + 8); this.npc = jtgt; break;
+      case 0x02:
+        this.recordJump('J', pc, jtgt, this.get(31));
+        this.npc = jtgt;
+        break;
+      case 0x03:
+        this.set(31, pc + 8);
+        this.recordJump('JAL', pc, jtgt, pc + 8);
+        this.npc = jtgt;
+        break;
       case 0x04: if (a === b) this.npc = tgt; break;
       case 0x05: if (a !== b) this.npc = tgt; break;
       case 0x06: if (a <= 0) this.npc = tgt; break;
@@ -410,8 +445,15 @@ class R5900 {
       case 0x04: this.set(rd, b << (a & 31)); break;
       case 0x06: this.set(rd, b >>> (a & 31)); break;
       case 0x07: this.set(rd, b >> (a & 31)); break;
-      case 0x08: this.npc = a >>> 0; break;
-      case 0x09: this.set(rd, pc + 8); this.npc = a >>> 0; break;
+      case 0x08:
+        this.recordJump('JR', pc, a >>> 0, this.get(31));
+        this.npc = a >>> 0;
+        break;
+      case 0x09:
+        this.set(31, pc + 8);
+        this.recordJump('JALR', pc, a >>> 0, pc + 8);
+        this.npc = a >>> 0;
+        break;
       case 0x0A: if (b === 0) this.set(rd, a); break;
       case 0x0B: if (b !== 0) this.set(rd, a); break;
       case 0x0C:
@@ -542,14 +584,15 @@ function loadELF(cpu, buf, outLog) {
 
     const phLine =
       `PH[${k}] type=0x${pType.toString(16)} off=0x${off.toString(16)} ` +
-      `vaddr=0x${hex(vaddr)} filesz=0x${filesz.toString(16)} memsz=0x${memsz.toString(16)}`;
+      `vaddr=0x${hex(vaddr)} paddr=0x${hex(paddr)} filesz=0x${filesz.toString(16)} memsz=0x${memsz.toString(16)}`;
     if (typeof console !== 'undefined') console.log(phLine);
     if (typeof outLog === 'function') outLog(phLine);
 
     if (pType !== 1) continue;
 
-    const dst = vaddr & 0x1FFFFFFF;
-    if (dst + memsz > RAM_SIZE) throw new Error('Segmento fuera de la RAM: 0x' + hex(vaddr));
+    const targetAddr = (vaddr !== 0 ? vaddr : paddr);
+    const dst = targetAddr & 0x1FFFFFFF;
+    if (dst + memsz > RAM_SIZE) throw new Error('Segmento fuera de la RAM: 0x' + hex(targetAddr));
     const safeCopy = Math.min(filesz, Math.max(0, buf.byteLength - off));
     if (safeCopy > 0) cpu.ram.set(new Uint8Array(buf, off, safeCopy), dst);
     if (memsz > safeCopy) cpu.ram.fill(0, dst + safeCopy, dst + memsz);
