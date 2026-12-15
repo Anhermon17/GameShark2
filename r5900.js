@@ -1,4 +1,4 @@
-// Núcleo del Emotion Engine (MIPS R5900) con parada limpia en destino vacío, rastro de saltos y mapa de escrituras.
+// Núcleo del Emotion Engine (MIPS R5900) con parada opcional en ceros, rastro de saltos y mapa de escrituras.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
@@ -18,7 +18,7 @@ class R5900 {
     this.syscall = null;
     this.hw = null;
     this.hleLoose = false;
-    this.stopOnZeroJump = true;
+    this.stopOnZeroJump = false;
     this.trace = [];
     this.jumps = [];
     this._payloadWrites = 0;
