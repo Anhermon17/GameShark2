@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con parada opcional en ceros, rastro de saltos y mapa de escrituras.
+// Núcleo del Emotion Engine (MIPS R5900) con correcciones de delay slot/unaligned, rastro y cargador de ELF embebido.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v23 ExecPS2 Zero-Guard + Jump Trace';
+const R5900_VERSION = 'R5900 v25 Play!-Inspired Fixes + Embedded ELF Loader';
 
 class R5900 {
   constructor() {
@@ -95,6 +95,96 @@ class R5900 {
       );
     }
     return lines.join('\n');
+  }
+
+  findEmbeddedElfs() {
+    let minAddr = Infinity;
+    let maxAddr = 0;
+    for (const r of this._payloadRegions.values()) {
+      if (r.min < minAddr) minAddr = r.min;
+      if (r.max > maxAddr) maxAddr = r.max;
+    }
+    if (!Number.isFinite(minAddr) || maxAddr <= minAddr) return [];
+
+    const start = Math.max(0, minAddr);
+    const end = Math.min(RAM_SIZE - 52, maxAddr + 1);
+    const matches = [];
+
+    for (let addr = start; addr <= end; addr++) {
+      if (
+        this.ram[addr] === 0x7F &&
+        this.ram[addr + 1] === 0x45 &&
+        this.ram[addr + 2] === 0x4C &&
+        this.ram[addr + 3] === 0x46 &&
+        this.ram[addr + 4] === 1 &&
+        this.ram[addr + 5] === 1
+      ) {
+        const eMachine = this.dv.getUint16(addr + 18, true);
+        if (eMachine === 8) {
+          matches.push({
+            offset: addr,
+            entry: this.dv.getUint32(addr + 24, true) >>> 0,
+            phoff: this.dv.getUint32(addr + 28, true) >>> 0,
+            phentsize: this.dv.getUint16(addr + 42, true),
+            phnum: this.dv.getUint16(addr + 44, true)
+          });
+        }
+      }
+    }
+    return matches;
+  }
+
+  scanPayloadForElf() {
+    let minAddr = Infinity;
+    let maxAddr = 0;
+    for (const r of this._payloadRegions.values()) {
+      if (r.min < minAddr) minAddr = r.min;
+      if (r.max > maxAddr) maxAddr = r.max;
+    }
+    if (!Number.isFinite(minAddr) || maxAddr <= minAddr) {
+      return '[ELF SCAN] Sin rango de payload para escanear.';
+    }
+
+    const start = Math.max(0, minAddr);
+    const end = Math.min(RAM_SIZE - 4, maxAddr + 1);
+    const lines = [`[ELF SCAN en 0x${hex(start)}..0x${hex(end)}]:`];
+
+    const hexBytes = (addr, len) => {
+      const out = [];
+      for (let i = 0; i < len && addr + i < RAM_SIZE; i++) {
+        out.push(this.ram[addr + i].toString(16).padStart(2, '0'));
+      }
+      return out.join(' ');
+    };
+
+    lines.push(`  Inicio payload @0x${hex(start)}: ${hexBytes(start, 32)}`);
+
+    const found = this.findEmbeddedElfs();
+    if (found.length === 0) {
+      lines.push('  No se encontró ELF MIPS válido en el rango escrito.');
+    } else {
+      for (const m of found.slice(0, 8)) {
+        lines.push(
+          `  ELF embebido @0x${hex(m.offset)} | entry=0x${hex(m.entry)} phoff=0x${m.phoff.toString(16)} phnum=${m.phnum}`
+        );
+        lines.push(`    bytes: ${hexBytes(m.offset, 32)}`);
+      }
+      if (found.length > 8) lines.push(`  ... (${found.length} ELFs encontrados)`);
+    }
+    return lines.join('\n');
+  }
+
+  bootEmbeddedElf(index = 0, outLog) {
+    const found = this.findEmbeddedElfs();
+    if (!found.length || !found[index]) {
+      throw new Error('No hay ELF embebido válido en el payload descomprimido.');
+    }
+    const m = found[index];
+    const elfSlice = this.ram.slice(m.offset, Math.min(RAM_SIZE, m.offset + 8 * 1024 * 1024)).buffer;
+    const msg = `[BOOT EMBEDDED ELF @0x${hex(m.offset)}] -> entry=0x${hex(m.entry)}`;
+    if (typeof console !== 'undefined') console.log(msg);
+    if (typeof outLog === 'function') outLog(msg);
+    return loadELF(this, elfSlice, outLog);
   }
 
   get(r) { return this.gpr[r * 4] | 0; }
@@ -292,8 +382,14 @@ class R5900 {
       case 0x0F: this.set(rt, imm << 16); break;
       case 0x10: this.cop0Op(ins, pc, rs, rt, rd); break;
       case 0x11: this.cop1Op(ins, pc, rs, rt, rd, sh); break;
-      case 0x14: if (a === b) this.npc = tgt; else { this.pc = this.npc; this.npc = (this.npc + 4) >>> 0; } break;
-      case 0x15: if (a !== b) this.npc = tgt; else { this.pc = this.npc; this.npc = (this.npc + 4) >>> 0; } break;
+      case 0x14:
+        if (a === b) this.npc = tgt;
+        else { this.pc = (pc + 8) >>> 0; this.npc = (pc + 12) >>> 0; }
+        break;
+      case 0x15:
+        if (a !== b) this.npc = tgt;
+        else { this.pc = (pc + 8) >>> 0; this.npc = (pc + 12) >>> 0; }
+        break;
       case 0x18: case 0x19: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
       case 0x1C: this.mmiOp(ins, pc, rs, rt, rd, sh, a, b); break;
       case 0x1E: {
@@ -319,11 +415,7 @@ class R5900 {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
-        const b0 = this.read8(aligned) & 0xFF;
-        const b1 = this.read8(aligned + 1) & 0xFF;
-        const b2 = this.read8(aligned + 2) & 0xFF;
-        const b3 = this.read8(aligned + 3) & 0xFF;
-        const wordLE = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+        const wordLE = this.read32(aligned) >>> 0;
         const shifts = [24, 16, 8, 0][shift];
         const mask = [0x00FFFFFF, 0x0000FFFF, 0x000000FF, 0x00000000][shift];
         const merged = ((wordLE << shifts) | ((b >>> 0) & mask)) | 0;
@@ -337,11 +429,7 @@ class R5900 {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
-        const b0 = this.read8(aligned) & 0xFF;
-        const b1 = this.read8(aligned + 1) & 0xFF;
-        const b2 = this.read8(aligned + 2) & 0xFF;
-        const b3 = this.read8(aligned + 3) & 0xFF;
-        const wordLE = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+        const wordLE = this.read32(aligned) >>> 0;
         const shifts = [0, 8, 16, 24][shift];
         const mask = [0x00000000, 0xFF000000, 0xFFFF0000, 0xFFFFFF00][shift];
         const merged = ((wordLE >>> shifts) | ((b >>> 0) & mask)) | 0;
@@ -355,11 +443,11 @@ class R5900 {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
-        const val = b >>> 0;
-        const count = 4 - shift;
-        for (let i = 0; i < count; i++) {
-          this.write8(aligned + i, (val >>> ((3 - i) * 8)) & 0xFF);
-        }
+        const cur = this.read32(aligned) >>> 0;
+        const shifts = [24, 16, 8, 0][shift];
+        const mask = [0xFFFFFF00, 0xFFFF0000, 0xFF000000, 0x00000000][shift];
+        const val = (((b >>> 0) >>> shifts) | (cur & mask)) | 0;
+        this.write32(aligned, val);
         break;
       }
       case 0x2B: this.write32(a + simm, b); break;
@@ -368,10 +456,11 @@ class R5900 {
         const addr = (a + simm) | 0;
         const shift = addr & 3;
         const aligned = addr & ~3;
-        const val = b >>> 0;
-        for (let i = 0; i <= shift; i++) {
-          this.write8(aligned + i, (val >>> ((shift - i) * 8)) & 0xFF);
-        }
+        const cur = this.read32(aligned) >>> 0;
+        const shifts = [0, 8, 16, 24][shift];
+        const mask = [0x00000000, 0x000000FF, 0x0000FFFF, 0x00FFFFFF][shift];
+        const val = (((b >>> 0) << shifts) | (cur & mask)) | 0;
+        this.write32(aligned, val);
         break;
       }
       case 0x2F: this.set64(rt, this.read64(a + simm)); break;
