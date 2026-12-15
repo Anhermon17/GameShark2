@@ -1,4 +1,5 @@
-// Kernel HLE del EE con scheduler cooperativo, hardware simulado y hooks a GS/VU.
+// Kernel HLE del EE con DMAC completo (normal + chain), scheduler cooperativo,
+// hardware simulado y hooks a GS/VU.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -23,9 +24,6 @@ const HW = {
   T2_COUNT: 0x01000, T2_MODE: 0x01010, T2_COMP: 0x01020, T2_HOLD: 0x01030,
   T3_COUNT: 0x01800, T3_MODE: 0x01810, T3_COMP: 0x01820, T3_HOLD: 0x01830,
   INTC_STAT: 0x0F000, INTC_MASK: 0x0F010,
-  DMAC_CTRL: 0x10000, DMAC_STAT: 0x10010, DMAC_PCR: 0x10020, DMAC_SQWC: 0x10030,
-  DMAC_RBSR: 0x10040, DMAC_RBOR: 0x10050, DMAC_STADR: 0x10060,
-  DMAC_CH0: 0x10080,
   VIF0_STAT: 0x03800, VIF1_STAT: 0x03C00,
   GIF_STAT: 0x03000, GIF_TAG0: 0x03010, GIF_TAG1: 0x03020, GIF_CNT: 0x03030, GIF_P3CNT: 0x03040,
   GS_PMODE: 0x12000, GS_SMODE1: 0x12010, GS_SMODE2: 0x12020, GS_SRFSM: 0x12030,
@@ -37,6 +35,28 @@ const HW = {
   CDVD_BASE: 0x1F4000,
 };
 
+// --- Registros DMAC (offsets desde 0x10000000) ---
+const DMAC = {
+  // Canales especiales (dirección base fija, cada canal ocupa 0x60 bytes)
+  CH_BASES: [0x08000, 0x09000, 0x0A000, 0x0B000, 0x0B400, 0x0C000, 0x0C400, 0x0C800, 0x0D000, 0x0D400],
+  // CHCR +0x00, MADR +0x10, QWC +0x20, TADR +0x30, ASR0 +0x40, ASR1 +0x50
+  // Globales
+  CTRL: 0x10000, STAT: 0x10010, PCR: 0x10020, SQWC: 0x10030,
+  RBSR: 0x10040, RBOR: 0x10050, STADR: 0x10060,
+};
+
+const CHCR = {
+  DIR_FROMMEM: 1,       // bit 0: 1 = from memory (RAM -> periférico)
+  MOD_NORMAL: 0,
+  MOD_CHAIN: 1,
+  MOD_ILEAVE: 2,
+  STR: 1 << 8,          // bit 8: start
+};
+
+const TAG_ID = {
+  REFE: 0, CNTS: 0, CNT: 1, NEXT: 2, REF: 3, REFS: 4, CALL: 5, RET: 6, END: 7,
+};
+
 function createKernel(cpu, log) {
   const k = {
     sp: 0, heapEnd: 0, imr: 0n, nextId: 1, semas: new Map(), threads: new Map(),
@@ -44,8 +64,12 @@ function createKernel(cpu, log) {
     intr: 0, intrMask: 0,
     timers: [{count:0,mode:0,comp:0,hold:0},{count:0,mode:0,comp:0,hold:0},
              {count:0,mode:0,comp:0,hold:0},{count:0,mode:0,comp:0,hold:0}],
-    dmacCh: Array.from({length:10}, () => ({madr:0,bcr:0,chcr:0,qwc:0})),
-    dmacStat: 0, dmacCtrl: 0,
+    dmacCh: Array.from({length: 10}, () => ({
+      chcr: 0, madr: 0, qwc: 0, tadr: 0, asr0: 0, asr1: 0,
+      active: false, chainStack: [],
+    })),
+    dmacStat: 0, dmacCtrl: 0, dmacPcr: 0, dmacSqwc: 0,
+    dmacRbsr: 0, dmacRbor: 0, dmacStadr: 0,
     gsPmode: 0, gsSmode1: 0, gsSmode2: 0, gsBgcolor: 0, gsCsr: 0, gsImr: 0,
     vif0Stat: 0, vif1Stat: 0, gifStat: 0,
     sifMscom: 0, sifSmcom: 0, sifMsflg: 0, sifSmflg: 0, sifCtrl: 0,
@@ -59,12 +83,203 @@ function createKernel(cpu, log) {
   const uword = (addr) => cpu.dv.getUint32(cpu.phys(addr, 4), true);
   const hwWrite = (off, v) => cpu.hwDv.setUint32(off & (HW_SIZE - 1), v >>> 0, true);
 
+  // --- Envío de un quadword a un periférico ---
+  function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
+    if (ch === 2) {
+      // GIF (PATH3): cada word es una palabra de datos GIF
+      if (typeof GS !== 'undefined' && GS.writeGif) {
+        GS.writeGif(0x60, w0);
+        GS.writeGif(0x60, w1);
+        GS.writeGif(0x60, w2);
+        GS.writeGif(0x60, w3);
+      }
+    } else if (ch === 1) {
+      // VIF1: por ahora solo acumulamos en hw (VIF real vendrá después)
+      // En una implementación completa, aquí se descomprimirían los datos VIF
+      // y se escribirían en VU1.mem o se enviarían a GIF PATH2.
+      k.vif1Stat = (k.vif1Stat + 1) >>> 0;
+    }
+    // Otros canales: no implementados aún
+  }
+
+  // --- Transferencia del DMAC ---
+  function dmacTransfer(ch) {
+    const c = k.dmacCh[ch];
+    if (!c.active) return true;
+
+    const chcr = c.chcr;
+    const mode = (chcr >>> 2) & 3;
+    const isChain = (mode === 1);
+
+    // --- Modo normal ---
+    if (!isChain) {
+      const qwc = c.qwc;
+      if (qwc === 0) {
+        c.active = false;
+        c.chcr &= ~CHCR.STR;
+        k.dmacStat |= (1 << ch);
+        return true;
+      }
+      const madr = c.madr;
+      for (let i = 0; i < qwc; i++) {
+        const base = madr + i * 16;
+        const w0 = cpu.dv.getUint32(base + 0, true);
+        const w1 = cpu.dv.getUint32(base + 4, true);
+        const w2 = cpu.dv.getUint32(base + 8, true);
+        const w3 = cpu.dv.getUint32(base + 12, true);
+        dmacSendToPeripheral(ch, w0, w1, w2, w3);
+      }
+      c.madr = (madr + qwc * 16) >>> 0;
+      c.qwc = 0;
+      c.active = false;
+      c.chcr &= ~CHCR.STR;
+      k.dmacStat |= (1 << ch);
+      log('  DMAC ch' + ch + ': normal completada, QWC=' + qwc);
+      return true;
+    }
+
+    // --- Modo cadena ---
+    const tagAddr = (c.tadr !== 0 ? c.tadr : c.madr) >>> 0;
+    const tagLo = cpu.dv.getUint32(tagAddr, true);
+    const tagHi = cpu.dv.getUint32(tagAddr + 4, true);
+
+    const qwc = tagLo & 0xFFFF;
+    const id = (tagLo >>> 28) & 7;
+    const irq = (tagLo >>> 31) & 1;
+    const addr = tagHi;
+
+    log('  DMAC ch' + ch + ' chain: tag@' + hx(tagAddr) + ' QWC=' + qwc + ' ID=' + id + ' ADDR=' + hx(addr));
+
+    // Helper para transferir qwc quadwords desde una dirección
+    const transferFrom = (dataAddr, count) => {
+      for (let i = 0; i < count; i++) {
+        const base = dataAddr + i * 16;
+        const w0 = cpu.dv.getUint32(base + 0, true);
+        const w1 = cpu.dv.getUint32(base + 4, true);
+        const w2 = cpu.dv.getUint32(base + 8, true);
+        const w3 = cpu.dv.getUint32(base + 12, true);
+        dmacSendToPeripheral(ch, w0, w1, w2, w3);
+      }
+    };
+
+    switch (id) {
+      case TAG_ID.END:
+        c.active = false;
+        c.chcr &= ~CHCR.STR;
+        k.dmacStat |= (1 << ch);
+        if (irq) k.intr |= (1 << ch);
+        return true;
+
+      case TAG_ID.CNT:
+        // CNT: transferir desde la dirección actual de MADR, siguiente tag en ADDR
+        if (qwc > 0) {
+          transferFrom(c.madr, qwc);
+          c.madr = (c.madr + qwc * 16) >>> 0;
+        }
+        c.tadr = addr;
+        break;
+
+      case TAG_ID.NEXT:
+        // NEXT: transferir desde ADDR, siguiente tag en ADDR + qwc*16
+        if (qwc > 0) {
+          transferFrom(addr, qwc);
+          c.tadr = (addr + qwc * 16) >>> 0;
+        } else {
+          c.tadr = addr;
+        }
+        break;
+
+      case TAG_ID.REF:
+      case TAG_ID.REFS:
+        // REF: transferir desde ADDR, siguiente tag en ADDR + qwc*16
+        // REFS: transferir desde ADDR, siguiente tag en el stack
+        if (qwc > 0) {
+          transferFrom(addr, qwc);
+        }
+        if (id === TAG_ID.REF) {
+          c.tadr = (addr + qwc * 16) >>> 0;
+        } else {
+          if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
+          else { c.active = false; c.chcr &= ~CHCR.STR; return true; }
+        }
+        break;
+
+      case TAG_ID.CALL:
+        // CALL: guardar dirección de retorno, saltar a ADDR
+        c.chainStack.push((tagAddr + 16) >>> 0);
+        c.tadr = addr;
+        break;
+
+      case TAG_ID.RET:
+        // RET: sacar dirección del stack
+        if (c.chainStack.length > 0) {
+          c.tadr = c.chainStack.pop();
+        } else {
+          c.active = false;
+          c.chcr &= ~CHCR.STR;
+          k.dmacStat |= (1 << ch);
+          return true;
+        }
+        break;
+
+      case TAG_ID.REFE:
+        // REFE: transferir y terminar
+        if (qwc > 0) transferFrom(addr, qwc);
+        c.active = false;
+        c.chcr &= ~CHCR.STR;
+        k.dmacStat |= (1 << ch);
+        if (irq) k.intr |= (1 << ch);
+        return true;
+
+      default:
+        log('  DMAC ch' + ch + ' chain: ID desconocido ' + id);
+        c.active = false;
+        c.chcr &= ~CHCR.STR;
+        return true;
+    }
+    return false;
+  }
+
+  // --- Manejo de escrituras a hardware ---
   function onHwWrite(off, v) {
     off &= (HW_SIZE - 1);
+
+    // 1) Buscar si es un registro de canal DMAC
+    for (let ch = 0; ch < 10; ch++) {
+      const base = DMAC.CH_BASES[ch];
+      if (off >= base && off < base + 0x60) {
+        const c = k.dmacCh[ch];
+        const rel = off - base;
+        if (rel === 0x00) {
+          c.chcr = v >>> 0;
+          if (v & CHCR.STR) {
+            c.active = true;
+            log('  DMAC ch' + ch + ': START CHCR=' + hx(v) + ' MADR=' + hx(c.madr) + ' QWC=' + hx(c.qwc) + ' TADR=' + hx(c.tadr));
+            let done = false, iter = 0;
+            while (!done && iter < 1000) { done = dmacTransfer(ch); iter++; }
+            if (!done) log('  DMAC ch' + ch + ': no terminó en 1000 iteraciones');
+          }
+        } else if (rel === 0x10) c.madr = v >>> 0;
+        else if (rel === 0x20) c.qwc = v >>> 0;
+        else if (rel === 0x30) c.tadr = v >>> 0;
+        else if (rel === 0x40) c.asr0 = v >>> 0;
+        else if (rel === 0x50) c.asr1 = v >>> 0;
+        return;
+      }
+    }
+
+    // 2) Registros globales del DMAC
+    if (off === DMAC.CTRL) { k.dmacCtrl = v >>> 0; return; }
+    if (off === DMAC.STAT) { k.dmacStat &= ~v; return; }
+    if (off === DMAC.PCR) { k.dmacPcr = v >>> 0; return; }
+    if (off === DMAC.SQWC) { k.dmacSqwc = v >>> 0; return; }
+    if (off === DMAC.RBSR) { k.dmacRbsr = v >>> 0; return; }
+    if (off === DMAC.RBOR) { k.dmacRbor = v >>> 0; return; }
+    if (off === DMAC.STADR) { k.dmacStadr = v >>> 0; return; }
+
+    // 3) Otros registros de hardware
     if (off === HW.INTC_STAT) k.intr &= ~v;
     else if (off === HW.INTC_MASK) k.intrMask = v;
-    else if (off === HW.DMAC_STAT) k.dmacStat &= ~v;
-    else if (off === HW.DMAC_CTRL) k.dmacCtrl = v;
     else if (off === HW.GS_CSR) k.gsCsr = v;
     else if (off === HW.GS_IMR) k.gsImr = v;
     else if (off === HW.GS_PMODE) k.gsPmode = v;
@@ -79,20 +294,6 @@ function createKernel(cpu, log) {
     else if (off === HW.SIF_MSFLG) k.sifMsflg |= v;
     else if (off === HW.SIF_SMFLG) k.sifSmflg |= v;
     else if (off === HW.SIF_CTRL) k.sifCtrl = v;
-    else if (off >= HW.DMAC_CH0 && off < HW.DMAC_CH0 + 10 * 0x10) {
-      const ch = ((off - HW.DMAC_CH0) / 0x10) | 0, reg = (off - HW.DMAC_CH0) % 0x10;
-      const c = k.dmacCh[ch];
-      if (reg === 0x0) c.madr = v;
-      else if (reg === 0x4) c.bcr = v;
-      else if (reg === 0x8) {
-        c.chcr = v;
-        if (v & 0x100) {
-          log('  DMAC ch' + ch + ': START madr=' + hx(c.madr) + ' bcr=' + hx(c.bcr));
-          k.dmacStat |= (1 << ch);
-          c.chcr &= ~0x100;
-        }
-      }
-    }
   }
 
   // Interceptamos escrituras a hardware para:
@@ -114,6 +315,7 @@ function createKernel(cpu, log) {
     return origWrite32(addr, v);
   };
 
+  // --- Scheduler cooperativo ---
   function saveCurrent() {
     if (!SCHED.current) return;
     const t = k.threads.get(SCHED.current);
@@ -154,6 +356,7 @@ function createKernel(cpu, log) {
     if (next !== undefined) loadThread(next);
   }
 
+  // --- Tabla de syscalls ---
   const H = {
     0x01: () => {},
     0x02: () => { k.vsync = 0; },
@@ -260,11 +463,13 @@ function createKernel(cpu, log) {
   }
 
   return {
-    handler, HW, schedule,
+    handler, HW, DMAC, schedule,
     reset() {
       Object.assign(k, {
         sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
-        intr: 0, intrMask: 0, dmacStat: 0, dmacCtrl: 0,
+        intr: 0, intrMask: 0,
+        dmacStat: 0, dmacCtrl: 0, dmacPcr: 0, dmacSqwc: 0,
+        dmacRbsr: 0, dmacRbor: 0, dmacStadr: 0,
         gsPmode: 0, gsSmode1: 0, gsSmode2: 0, gsBgcolor: 0, gsCsr: 0, gsImr: 0,
         vif0Stat: 0, vif1Stat: 0, gifStat: 0,
         sifMscom: 0, sifSmcom: 0, sifMsflg: 0, sifSmflg: 0, sifCtrl: 0,
@@ -272,11 +477,20 @@ function createKernel(cpu, log) {
       });
       k.semas.clear(); k.threads.clear();
       k.timers.forEach(t => { t.count = 0; t.mode = 0; t.comp = 0; t.hold = 0; });
-      k.dmacCh.forEach(c => { c.madr = 0; c.bcr = 0; c.chcr = 0; c.qwc = 0; });
+      k.dmacCh.forEach(c => {
+        c.chcr = 0; c.madr = 0; c.qwc = 0; c.tadr = 0;
+        c.asr0 = 0; c.asr1 = 0; c.active = false; c.chainStack = [];
+      });
       SCHED.threads.length = 0;
       SCHED.current = null;
     },
     state() { return k; },
+    dmacState() {
+      return {
+        ch: k.dmacCh.map(c => ({ chcr: c.chcr, madr: c.madr, qwc: c.qwc, tadr: c.tadr, active: c.active })),
+        stat: k.dmacStat, ctrl: k.dmacCtrl,
+      };
+    },
     tick(n) {
       for (let i = 0; i < 4; i++) k.timers[i].count = (k.timers[i].count + n) >>> 0;
       const offs = [HW.T0_COUNT, HW.T1_COUNT, HW.T2_COUNT, HW.T3_COUNT];
@@ -295,4 +509,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-}
+    }
