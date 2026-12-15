@@ -83,9 +83,9 @@
   <pre id="out"></pre>
 </div>
 
-<script src="r5900.js?v=35"></script>
-<script src="hardware.js?v=35"></script>
-<script src="kernel.js?v=35"></script>
+<script src="r5900.js?v=36"></script>
+<script src="hardware.js?v=36"></script>
+<script src="kernel.js?v=36"></script>
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -180,7 +180,7 @@
       cpu.dv.setBigUint64(gifAddr + off + 8, BigInt.asUintN(64, hi), true);
     };
 
-    const triTagLo = 7n | (1n << 15n) | (1n << 46n) | (11n << 47n) | (1n << 60n);
+    const triTagLo = 6n | (1n << 15n) | (1n << 46n) | (11n << 47n) | (1n << 60n);
     w64(0,  triTagLo, 0xEn);
     w64(16, 255n | (30n << 8n) | (60n << 16n) | (128n << 24n), 0x01n);
     w64(32, BigInt(320 << 4) | (BigInt(70 << 4) << 16n), 0x05n);
