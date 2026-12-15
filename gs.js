@@ -1,4 +1,5 @@
 // Rasterizer GS con texturas y UVs por vértice.
+// UV es el registro 0x03 del GIF (no 0x16). RGBAQ es el 0x01.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -116,6 +117,7 @@ const GS = {
   processGifReg(reg, v) {
     switch (reg) {
       case 0x00: {
+        // PRIM
         this.rgb[0] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
         this.primType = (v >>> 27) & 7;
         this.iip = (v >>> 30) & 1;
@@ -124,64 +126,13 @@ const GS = {
         this.vtxCount = 0;
         break;
       }
-      case 0x01: this.rgb[1] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
-      case 0x02: this.rgb[2] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
-      case 0x03: this.curColor = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
-      case 0x04: this.fogcol = v; break;
-      case 0x05: {
-        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
-        this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
+      case 0x01: {
+        // RGBAQ: color + Q (usamos los 3 bytes bajos como color)
+        this.curColor = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
         break;
       }
-      case 0x06: {
-        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
-        this.pushVertex(x << 4, y << 4, this.curUV[0], this.curUV[1]);
-        break;
-      }
-      case 0x07: {
-        const tbp = v & 0x3FFF;
-        const tbw = (v >>> 14) & 0x3F;
-        const psm = (v >>> 20) & 0x3F;
-        const tw = (v >>> 26) & 0xF;
-        const th = (v >>> 30) & 0xF;
-        this.tex0 = { tbp, tbw, psm, tw: 1 << tw, th: 1 << th };
-        this.texW = 1 << tw; this.texH = 1 << th;
-        this.texPSM = psm; this.texTBW = tbw;
-        this.uploadTexture();
-        break;
-      }
-      case 0x08: this.tex1 = v; break;
-      case 0x09: this.tex2 = v; break;
-      case 0x0A: this.clut = v; break;
-      case 0x0B: break;
-      case 0x0C: this.prmod = v; break;
-      case 0x0D: {
-        this.scissorX1 = (v & 0x7FF) << 4;
-        this.scissorY1 = ((v >>> 16) & 0x7FF) << 4;
-        break;
-      }
-      case 0x0E: {
-        this.scissorX2 = (v & 0x7FF) << 4;
-        this.scissorY2 = ((v >>> 16) & 0x7FF) << 4;
-        break;
-      }
-      case 0x0F: this.alpha = v; break;
-      case 0x10: this.test = v; break;
-      case 0x11: this.fba = v; break;
-      case 0x12: {
-        this.fbw = ((v >>> 16) & 0x3F) * 64;
-        this.fbp = v & 0x1FF;
-        break;
-      }
-      case 0x13: this.fbv = v; break;
-      case 0x14: {
-        this.fbw = (v & 0x3F) * 64;
-        this.fbh = ((v >>> 6) & 0x3FF) * 2;
-        this.fbp = (v >>> 16) & 0x1FFF;
-        break;
-      }
-      case 0x15: this.flushPacket(); break;
-      case 0x16: {
+      case 0x02: break; // ST (coordenadas de textura alternativas)
+      case 0x03: {
         // UV: U en bits 0..13, V en bits 16..29. Punto fijo con 4 bits frac.
         const u = v & 0x3FFF, vv = (v >>> 16) & 0x3FFF;
         this.curUV = [u / 16, vv / 16];
@@ -195,6 +146,120 @@ const GS = {
         }
         break;
       }
+      case 0x04: {
+        // XYZF2
+        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
+        this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
+        break;
+      }
+      case 0x05: {
+        // XYZ2: X en bits 0-15, Y en bits 16-31
+        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
+        this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
+        break;
+      }
+      case 0x06: {
+        // TEX0_1
+        const tbp = v & 0x3FFF;
+        const tbw = (v >>> 14) & 0x3F;
+        const psm = (v >>> 20) & 0x3F;
+        const tw = (v >>> 26) & 0xF;
+        const th = (v >>> 30) & 0xF;
+        this.tex0 = { tbp, tbw, psm, tw: 1 << tw, th: 1 << th };
+        this.texW = 1 << tw; this.texH = 1 << th;
+        this.texPSM = psm; this.texTBW = tbw;
+        this.uploadTexture();
+        break;
+      }
+      case 0x07: break; // TEX0_2
+      case 0x08: break; // CLAMP_1
+      case 0x09: break; // CLAMP_2
+      case 0x0A: this.fogcol = v; break; // FOG
+      case 0x0B: break; // XYZF3
+      case 0x0C: {
+        // XYZ3
+        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
+        this.pushVertex(x << 4, y << 4, this.curUV[0], this.curUV[1]);
+        break;
+      }
+      case 0x0D: break; // TEX1_1
+      case 0x0E: break; // TEX1_2
+      case 0x0F: break; // TEX2_1
+      case 0x10: break; // TEX2_2
+      case 0x11: {
+        // XYOFFSET_1
+        this.offsetX = v & 0xFFFF;
+        this.offsetY = (v >>> 16) & 0xFFFF;
+        break;
+      }
+      case 0x12: break; // XYOFFSET_2
+      case 0x13: this.prmod = v; break; // PRMOD
+      case 0x14: {
+        // PRMODE
+        break;
+      }
+      case 0x15: break; // PRMOD / PRMODE
+      case 0x16: break; // PRMODE
+      case 0x17: break; // PRMODE
+      case 0x18: {
+        // SCISSOR_1: X1 en bits 0-15, Y1 en bits 16-31
+        this.scissorX1 = (v & 0x7FF) << 4;
+        this.scissorY1 = ((v >>> 16) & 0x7FF) << 4;
+        break;
+      }
+      case 0x19: break; // SCISSOR_2
+      case 0x1A: {
+        // SCISSOR_2
+        this.scissorX2 = (v & 0x7FF) << 4;
+        this.scissorY2 = ((v >>> 16) & 0x7FF) << 4;
+        break;
+      }
+      case 0x1B: {
+        // ALPHA_1
+        this.alpha = v;
+        break;
+      }
+      case 0x1C: break; // ALPHA_2
+      case 0x1D: {
+        // DTEST_1 (TEST)
+        this.test = v;
+        break;
+      }
+      case 0x1E: break; // DTEST_2
+      case 0x1F: {
+        // DTHE (FBA)
+        this.fba = v;
+        break;
+      }
+      case 0x20: break; // COLCLAMP
+      case 0x21: break; // FRAME_1
+      case 0x22: {
+        // FRAME_2
+        this.fbw = (v & 0x3F) * 64;
+        this.fbh = ((v >>> 6) & 0x3FF) * 2;
+        this.fbp = (v >>> 16) & 0x1FFF;
+        break;
+      }
+      case 0x23: {
+        // ZBUF_1
+        break;
+      }
+      case 0x24: {
+        // ZBUF_2
+        break;
+      }
+      case 0x25: break; // BITBLTBUF
+      case 0x26: break; // TRXPOS
+      case 0x27: break; // TRXREG
+      case 0x28: break; // TRXDIR
+      case 0x29: this.flushPacket(); break; // EOP / REND (a veces 0x15)
+      case 0x2A: break;
+      case 0x30: break; // MASK
+      case 0x31: break;
+      case 0x32: break;
+      case 0x35: break;
+      case 0x36: break;
+      case 0x3F: break;
       default: break;
     }
   },
