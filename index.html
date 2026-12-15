@@ -222,11 +222,10 @@
 
   function loadTestTex() {
     const texBase = 0x00200000;
-    // Textura damero 8x8: (0,0) = blanco, (1,0) = rojo, (0,1) = rojo, (1,1) = blanco...
     for (let y = 0; y < 8; y++) {
       for (let x = 0; x < 8; x++) {
         const isRed = (x + y) & 1;
-        const r = isRed ? 0xFF : 0xFF, g = isRed ? 0x00 : 0xFF, b = isRed ? 0x00 : 0xFF, a = 0xFF;
+        const r = 0xFF, g = isRed ? 0x00 : 0xFF, b = isRed ? 0x00 : 0xFF, a = 0xFF;
         const rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
         cpu.dv.setUint32(texBase + (y * 8 + x) * 4, rgba, true);
       }
@@ -246,39 +245,32 @@
       LUI(11, (TEX0 >>> 16) & 0xFFFF), ORI(11, 11, TEX0 & 0xFFFF), SW(11, 10, 0),
     );
 
-    // PRIM = triángulo + TME
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x9000), SW(11, 10, 0),
     );
 
-    // RGBAQ (color blanco)
     emit(
       ADDIU(11, 0, 9), SW(11, 10, 0),
       LUI(11, 0x00FF), SW(11, 10, 0),
     );
 
-    // 3 vértices con UVs que alternan blanco y rojo en el damero:
-    //   V1: UV (0.5, 0.5) → textura (0,0) = blanco
-    //   V2: UV (7.5, 0.5) → textura (7,0) → (7+0)&1 = 1 = rojo
-    //   V3: UV (0.5, 7.5) → textura (0,7) → (0+7)&1 = 1 = rojo
-    // En formato fixed con 4 bits frac: u*16, v*16
     const regs = 0x03 | (0x05 << 4);
     const regPair = 2 | (regs << 3);
 
-    // V1: UV = (0.5, 0.5) → u=8, v=8 → 0x00080008
+    // V1: UV = (0.5, 0.5) → 0x00080008
     emit(
       ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
-      ADDIU(11, 0, 0x08), SW(11, 10, 0),
+      LUI(11, 0x0008), ORI(11, 11, 0x08), SW(11, 10, 0),
       LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
     );
-    // V2: UV = (7.5, 0.5) → u=120=0x78, v=8 → 0x00080078
+    // V2: UV = (7.5, 0.5) → 0x00080078
     emit(
       ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
       LUI(11, 0x0008), ORI(11, 11, 0x78), SW(11, 10, 0),
       LUI(11, 0x0032), ORI(11, 11, 350), SW(11, 10, 0),
     );
-    // V3: UV = (0.5, 7.5) → u=8, v=120=0x78 → 0x00780008
+    // V3: UV = (0.5, 7.5) → 0x00780008
     emit(
       ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
       LUI(11, 0x0078), ORI(11, 11, 0x08), SW(11, 10, 0),
