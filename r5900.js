@@ -4,7 +4,7 @@ const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3'
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v18 Full ELF PH Dump + Trace';
+const R5900_VERSION = 'R5900 v19 Full ELF PH Dump + Trace';
 
 class R5900 {
   constructor() {
@@ -457,7 +457,7 @@ class R5900 {
   }
 }
 
-function loadELF(cpu, buf) {
+function loadELF(cpu, buf, outLog) {
   const dv = new DataView(buf);
   if (buf.byteLength < 52 || dv.getUint32(0, false) !== 0x7F454C46) throw new Error('No es un archivo ELF');
   if (dv.getUint8(4) !== 1 || dv.getUint8(5) !== 1) throw new Error('Se esperaba un ELF de 32 bits little-endian');
@@ -468,9 +468,9 @@ function loadELF(cpu, buf) {
   const phentsize = dv.getUint16(42, true);
   const phnum = dv.getUint16(44, true);
 
-  if (typeof console !== 'undefined') {
-    console.log(`ELF entry=0x${hex(entry)} phoff=0x${phoff.toString(16)} phnum=${phnum}`);
-  }
+  const msg = `ELF entry=0x${hex(entry)} phoff=0x${phoff.toString(16)} phnum=${phnum}`;
+  if (typeof console !== 'undefined') console.log(msg);
+  if (typeof outLog === 'function') outLog(msg);
 
   cpu.ram.fill(0);
 
@@ -485,12 +485,11 @@ function loadELF(cpu, buf) {
     const filesz = dv.getUint32(o + 16, true);
     const memsz = dv.getUint32(o + 20, true);
 
-    if (typeof console !== 'undefined') {
-      console.log(
-        `PH[${k}] type=0x${pType.toString(16)} off=0x${off.toString(16)} ` +
-        `vaddr=0x${hex(vaddr)} paddr=0x${hex(paddr)} filesz=0x${filesz.toString(16)} memsz=0x${memsz.toString(16)}`
-      );
-    }
+    const phLine =
+      `PH[${k}] type=0x${pType.toString(16)} off=0x${off.toString(16)} ` +
+      `vaddr=0x${hex(vaddr)} filesz=0x${filesz.toString(16)} memsz=0x${memsz.toString(16)}`;
+    if (typeof console !== 'undefined') console.log(phLine);
+    if (typeof outLog === 'function') outLog(phLine);
 
     if (pType !== 1) continue;
 
