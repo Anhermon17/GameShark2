@@ -1,5 +1,4 @@
-// Rasterizer GS con texturas y color interpolado (Gouraud).
-// Fix: processGifData distingue REG de DATA por contexto (pendingRegs), no por v&7.
+// Rasterizer GS con texturas y UVs por vértice.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -11,6 +10,7 @@ const GS = {
   rgb: [[0x80,0x80,0x80],[0x80,0x80,0x80],[0x80,0x80,0x80]],
   curColor: [0x80,0x80,0x80],
   curUV: [0, 0],
+  pendingUV: null,
   primType: 0, primCount: 0,
   queue: [], vtxCount: 0,
   frameReady: false, log: null,
@@ -43,6 +43,7 @@ const GS = {
     this.curColor = [0x80,0x80,0x80];
     this.rgb = [[0x80,0x80,0x80],[0x80,0x80,0x80],[0x80,0x80,0x80]];
     this.curUV = [0, 0];
+    this.pendingUV = null;
     this.frameReady = false;
     this.pendingRegs.length = 0;
     this.tex0 = null; this.tex1 = null; this.tex2 = null; this.clut = null;
@@ -89,19 +90,16 @@ const GS = {
     }
   },
 
-  // FIX: distinguir REG de DATA por contexto (pendingRegs), no por v&7.
   processGifData(v) {
     if (this.verbose && this.log) {
       this.log('GS_DATA 0x' + (v>>>0).toString(16).padStart(8,'0') +
                ' pending=' + this.pendingRegs.length + ' primType=' + this.primType + ' q=' + this.queue.length);
     }
-    // Si hay registros pendientes de recibir datos, esta palabra es DATA
     if (this.pendingRegs.length > 0) {
       const reg = this.pendingRegs.shift();
       this.processGifReg(reg, v);
       return;
     }
-    // Si no hay registros pendientes, esta palabra es REG
     const nreg = v & 7;
     const regs = (v >>> 3) & 0xFFF;
     const eop = (v >>> 15) & 1;
@@ -110,7 +108,6 @@ const GS = {
       this.pendingRegs.push(reg);
     }
     if (nreg === 0) {
-      // REG con nreg=0: es EOP directo, reseteamos
       this.pendingRegs.length = 0;
       this.flushPacket();
     }
@@ -185,8 +182,17 @@ const GS = {
       }
       case 0x15: this.flushPacket(); break;
       case 0x16: {
+        // UV: U en bits 0..13, V en bits 16..29. Punto fijo con 4 bits frac.
         const u = v & 0x3FFF, vv = (v >>> 16) & 0x3FFF;
         this.curUV = [u / 16, vv / 16];
+        // Si el siguiente registro pendiente es XYZ2/XYZ3, guardamos el UV
+        // para que se use en el siguiente vértice.
+        if (this.pendingRegs.length > 0) {
+          const next = this.pendingRegs[0];
+          if (next === 0x05 || next === 0x06) {
+            this.pendingUV = this.curUV.slice();
+          }
+        }
         break;
       }
       default: break;
@@ -257,7 +263,13 @@ const GS = {
   },
 
   pushVertex(x, y, u, v) {
-    this.queue.push({ x, y, u, v, color: this.curColor.slice() });
+    let uu = u, vv = v;
+    if (this.pendingUV) {
+      uu = this.pendingUV[0];
+      vv = this.pendingUV[1];
+      this.pendingUV = null;
+    }
+    this.queue.push({ x, y, u: uu, v: vv, color: this.curColor.slice() });
     this.vtxCount++;
     if (this.primType === 2 && this.queue.length >= 3) {
       const [a, b, c] = this.queue.splice(0, 3);
@@ -302,7 +314,8 @@ const GS = {
     const useGouraud = this.iip === 1;
     if (this.verbose && this.log) {
       this.log('fillTri (' + x1 + ',' + y1 + ') (' + x2 + ',' + y2 + ') (' + x3 + ',' + y3 +
-               ') color=' + JSON.stringify(a.color) + ' tex=' + useTex + ' gouraud=' + useGouraud);
+               ') color=' + JSON.stringify(a.color) + ' tex=' + useTex + ' gouraud=' + useGouraud +
+               ' uv=' + JSON.stringify([a.u, a.v]) + ' ' + JSON.stringify([b.u, b.v]) + ' ' + JSON.stringify([c.u, c.v]));
     }
     const fb = this.framebuffer, W = this.width, H = this.height;
     const minX = Math.max(0, Math.min(x1, x2, x3) | 0);
