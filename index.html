@@ -8,7 +8,7 @@
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin:0; padding:20px 16px 48px; background:var(--bg); color:var(--text); font:15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .wrap { max-width: 1100px; margin: 0 auto; }
+  .wrap { max-width: 1200px; margin: 0 auto; }
   h1 { font-size: clamp(1.4rem, 4vw, 2rem); font-weight: 300; margin: 0 0 4px; }
   h2 { font-size: 1rem; font-weight: 600; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
   p { color: var(--muted); margin: 0 0 16px; max-width: 70ch; }
@@ -22,20 +22,24 @@
   #out { min-height:100px; max-height:260px; white-space:pre-wrap; }
   #regs { max-height:220px; }
   .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
-  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
   #canvas { width:100%; max-width:480px; height:270px; background:#000; border:1px solid var(--line); border-radius:6px; display:block; }
   .stat { display:flex; justify-content:space-between; padding:2px 0; border-bottom:1px dashed var(--line); font-family: ui-monospace, monospace; font-size:12px; }
   .stat span:last-child { color: var(--accent); }
+  .dmac-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap:4px; font-family: ui-monospace, monospace; font-size:11px; margin-top:8px; }
+  .dmac-cell { padding:4px 6px; border:1px solid var(--line); border-radius:4px; text-align:center; }
+  .dmac-cell.active { background: var(--accent); color:#0a1024; font-weight:700; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 6: CPU R5900 con FPU, VU0/VU1, kernel HLE con scheduler cooperativo, hardware simulado, cargador de ELF y BIOS, GS con texturas y color interpolado.</p>
+  <p>Hito 6: CPU R5900 con FPU, VU0/VU1, kernel HLE con DMAC completo (normal + chain), scheduler cooperativo, hardware simulado, cargador de ELF y BIOS, GS con texturas y color interpolado.</p>
 
   <div class="row">
     <button class="btn primary" id="test" type="button">Programa de prueba</button>
     <button class="btn" id="testtex" type="button">Prueba textura</button>
+    <button class="btn" id="testdmac" type="button">Prueba DMAC+GIF</button>
     <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
     <label class="btn">Cargar BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
@@ -65,6 +69,19 @@
         <div class="stat"><span>Semáforos</span><span id="s-sem">0</span></div>
         <div class="stat"><span>Textura activa</span><span id="s-tex">no</span></div>
       </div>
+      <h2 style="margin-top:12px">Canales DMAC</h2>
+      <div class="dmac-grid" id="dmac-grid">
+        <div class="dmac-cell" data-ch="0">ch0<br><span>VIF0</span></div>
+        <div class="dmac-cell" data-ch="1">ch1<br><span>VIF1</span></div>
+        <div class="dmac-cell" data-ch="2">ch2<br><span>GIF</span></div>
+        <div class="dmac-cell" data-ch="3">ch3<br><span>FIPU</span></div>
+        <div class="dmac-cell" data-ch="4">ch4<br><span>TIPU</span></div>
+        <div class="dmac-cell" data-ch="5">ch5<br><span>SIF0</span></div>
+        <div class="dmac-cell" data-ch="6">ch6<br><span>SIF1</span></div>
+        <div class="dmac-cell" data-ch="7">ch7<br><span>SIF2</span></div>
+        <div class="dmac-cell" data-ch="8">ch8<br><span>FSPR</span></div>
+        <div class="dmac-cell" data-ch="9">ch9<br><span>TSPR</span></div>
+      </div>
     </div>
   </div>
 </div>
@@ -84,7 +101,7 @@
   GS.init($('canvas'), log);
   let reload = null;
 
-  // Presentación por rAF: vuelca framebuffer al canvas cuando cambia
+  // Presentación por rAF
   function presentLoop() {
     if (GS.frameReady) { GS.present(); GS.frameReady = false; }
     requestAnimationFrame(presentLoop);
@@ -111,6 +128,17 @@
     $('s-thr').textContent = st.threads.size;
     $('s-sem').textContent = st.semas.size;
     $('s-tex').textContent = (GS.tex0 && GS.texReady) ? 'sí (' + GS.texW + 'x' + GS.texH + ')' : 'no';
+
+    // Canales DMAC activos
+    if (kernel.dmacState) {
+      const dm = kernel.dmacState();
+      document.querySelectorAll('#dmac-grid .dmac-cell').forEach(el => {
+        const ch = parseInt(el.dataset.ch, 10);
+        const c = dm.ch[ch];
+        if (c && c.active) el.classList.add('active');
+        else el.classList.remove('active');
+      });
+    }
   }
 
   function guard(fn) {
@@ -126,7 +154,7 @@
   const ADDIU = (rt, rs, imm) => I(0x09, rs, rt, imm);
   const SW = (rt, rs, off) => I(0x2B, rs, rt, off);
 
-  // Programa de prueba: 2 triángulos + 1 sprite, sin textura, y suma 1..10
+  // --- Prueba 1: 2 triángulos + 1 sprite sin textura ---
   function loadTest() {
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
@@ -140,7 +168,6 @@
     );
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
 
-    // Triángulo rojo
     const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
@@ -153,7 +180,6 @@
       LUI(11, 0x012C), ORI(11, 11, 200), SW(11, 10, 0),
     );
 
-    // Triángulo verde
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
@@ -165,7 +191,6 @@
       LUI(11, 0x012C), ORI(11, 11, 500), SW(11, 10, 0),
     );
 
-    // Sprite azul
     const sprReg = 2 | (0x55 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
@@ -177,7 +202,6 @@
       LUI(11, 0x0096), ORI(11, 11, 150), SW(11, 10, 0),
     );
 
-    // Suma 1..10 y Exit
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
       R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
@@ -192,12 +216,11 @@
     GS.resetState();
     GS.framebuffer.fill(0xFF000000);
     GS.present();
-    log('Programa de prueba cargado: 2 triángulos + 1 sprite. Suma 1..10 en a0 = 55. Termina con Exit (0x04).');
+    log('Programa de prueba: 2 triángulos + 1 sprite. Suma 1..10 en a0 = 55.');
   }
 
-  // Programa de prueba con textura: crea una textura 8x8 en RAM 0x200000 y dibuja un triángulo texturizado.
+  // --- Prueba 2: textura 8x8 ---
   function loadTestTex() {
-    // Textura 8x8 RGBA32: damero rojo/blanco
     const texBase = 0x00200000;
     for (let y = 0; y < 8; y++) {
       for (let x = 0; x < 8; x++) {
@@ -219,15 +242,12 @@
     );
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
 
-    // TEX0: TBP = 0x200000/256 = 0x2000, TBW=1, PSM=0, TW=3 (8), TH=3 (8)
-    // = 0x2000 | (1<<14) | (0<<20) | (3<<26) | (3<<30) = 0xCC004000
     const TEX0 = (0x2000 | (1 << 14) | (0 << 20) | (3 << 26) | (3 << 30)) >>> 0;
     emit(
-      ADDIU(11, 0, 57), SW(11, 10, 0),   // REG: nreg=1, reg=TEX0
+      ADDIU(11, 0, 57), SW(11, 10, 0),
       LUI(11, (TEX0 >>> 16) & 0xFFFF), ORI(11, 11, TEX0 & 0xFFFF), SW(11, 10, 0),
     );
 
-    // PRIM triángulo (TME no se chequea, usamos texReady)
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
@@ -235,13 +255,11 @@
       LUI(11, 0x00FF), SW(11, 10, 0),
     );
 
-    // UV para el primer vértice
     emit(
-      ADDIU(11, 0, 177), SW(11, 10, 0),  // REG: nreg=1, reg=UV (22)
-      ADDIU(11, 0, 0), SW(11, 10, 0),    // DATA UV = (0,0)
+      ADDIU(11, 0, 177), SW(11, 10, 0),
+      ADDIU(11, 0, 0), SW(11, 10, 0),
     );
 
-    // XYZ2 x 3 EOP
     const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
@@ -250,7 +268,6 @@
       LUI(11, 0x015E), ORI(11, 11, 200), SW(11, 10, 0),
     );
 
-    // Suma + Exit
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
       R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
@@ -258,18 +275,83 @@
       ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
     );
 
-    // No limpiamos RAM: la textura ya está en 0x200000 y el programa en 0x100000
     prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
     cpu.reset(0x00100000);
     kernel.reset();
     GS.resetState();
     GS.framebuffer.fill(0xFF000000);
     GS.present();
-    log('Programa con textura 8x8 damero rojo/blanco cargado. La textura se sube al configurar TEX0.');
+    log('Programa con textura 8x8 damero rojo/blanco cargado.');
+  }
+
+  // --- Prueba 3: DMAC + GIF ---
+  function loadTestDmac() {
+    const pktAddr = 0x00300000;
+    let p = pktAddr;
+    const writeWord = (v) => { cpu.dv.setUint32(p, v >>> 0, true); p += 4; };
+    const writeReg = (nreg, regs, eop) => {
+      let v = nreg | (regs << 3);
+      if (eop) v |= (1 << 15);
+      writeWord(v);
+    };
+
+    // Paquete GIF: triángulo rojo
+    writeReg(1, 0, false);
+    writeWord(0x10000000);  // PRIM: triángulo
+    writeReg(1, 3, false);
+    writeWord(0x000000FF);  // COLOR: rojo
+    writeReg(3, 0x555, true);
+    writeWord((100 << 0) | (100 << 16));
+    writeWord((300 << 0) | (100 << 16));
+    writeWord((200 << 0) | (300 << 16));
+
+    const pktEnd = p;
+    const qwc = (pktEnd - pktAddr) / 16;
+
+    // Programa MIPS: configura DMAC ch2 (GIF) y dispara
+    const prog = [];
+    const emit = (...ws) => prog.push(...ws);
+    emit(LUI(8, 0x1000));
+    emit(
+      ADDIU(9, 0, 0),
+      SW(9, 8, 0x12000),
+      SW(9, 8, 0x120E0),
+    );
+    // DMAC ch2 (GIF) base = 0x1000A000
+    emit(
+      LUI(10, 0x0030), SW(10, 8, 0xA010),      // MADR = 0x300000
+      ADDIU(10, 0, qwc), SW(10, 8, 0xA020),    // QWC = qwc
+      ADDIU(10, 0, 0x101), SW(10, 8, 0xA000),  // CHCR = STR | DIR_FROMMEM
+    );
+    emit(
+      ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
+      R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
+      R(8, 0, 4, 0, 0x21),
+      ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
+    );
+
+    cpu.ram.fill(0);
+    // Reconstruimos el paquete en 0x300000 (ram.fill lo borró)
+    p = pktAddr;
+    writeReg(1, 0, false); writeWord(0x10000000);
+    writeReg(1, 3, false); writeWord(0x000000FF);
+    writeReg(3, 0x555, true);
+    writeWord((100 << 0) | (100 << 16));
+    writeWord((300 << 0) | (100 << 16));
+    writeWord((200 << 0) | (300 << 16));
+
+    prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
+    cpu.reset(0x00100000);
+    kernel.reset();
+    GS.resetState();
+    GS.framebuffer.fill(0xFF000000);
+    GS.present();
+    log('Prueba DMAC+GIF: paquete en 0x300000 (' + qwc + ' qwords). Triángulo rojo vía DMAC ch2.');
   }
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
   $('testtex').onclick = () => { reload = loadTestTex; $('out').textContent = ''; loadTestTex(); show(); };
+  $('testdmac').onclick = () => { reload = loadTestDmac; $('out').textContent = ''; loadTestDmac(); show(); };
   $('reset').onclick = () => {
     if (reload) { $('out').textContent = ''; reload(); }
     show();
