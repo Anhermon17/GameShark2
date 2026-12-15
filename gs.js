@@ -126,13 +126,11 @@ const GS = {
         break;
       }
       case 0x01: {
-        // RGBAQ: color + Q
         this.curColor = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
         break;
       }
-      case 0x02: break; // ST
+      case 0x02: break;
       case 0x03: {
-        // UV: U en bits 0..13, V en bits 16..29. Punto fijo con 4 bits frac.
         const u = v & 0x3FFF, vv = (v >>> 16) & 0x3FFF;
         this.curUV = [u / 16, vv / 16];
         if (this.pendingRegs.length > 0) {
@@ -154,7 +152,6 @@ const GS = {
         break;
       }
       case 0x06: {
-        // TEX0_1
         const tbp = v & 0x3FFF;
         const tbw = (v >>> 14) & 0x3F;
         const psm = (v >>> 20) & 0x3F;
@@ -284,7 +281,6 @@ const GS = {
     }
     this.texReady = true;
     if (this.verbose && this.log) {
-      // Diagnóstico: contar rojos y blancos en la textura
       let reds = 0, whites = 0, others = 0;
       for (let i = 0; i < this.tex.length; i++) {
         const v = this.tex[i];
