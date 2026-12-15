@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 desde cero — Hito 5</title>
+<title>Emulador de PS2 desde cero — Hito 6</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -31,10 +31,11 @@
 <body>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 5: CPU R5900 completa con FPU, kernel HLE con hardware simulado, scheduler cooperativo, cargador de ELF y BIOS, y rasterizer GS mínimo.</p>
+  <p>Hito 6: CPU R5900 con FPU, VU0/VU1, kernel HLE con scheduler cooperativo, hardware simulado, cargador de ELF y BIOS, GS con texturas y color interpolado.</p>
 
   <div class="row">
     <button class="btn primary" id="test" type="button">Programa de prueba</button>
+    <button class="btn" id="testtex" type="button">Prueba textura</button>
     <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
     <label class="btn">Cargar BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
@@ -62,12 +63,14 @@
         <div class="stat"><span>SIF MSCOM</span><span id="s-sif">0x0</span></div>
         <div class="stat"><span>Hilos vivos</span><span id="s-thr">0</span></div>
         <div class="stat"><span>Semáforos</span><span id="s-sem">0</span></div>
+        <div class="stat"><span>Textura activa</span><span id="s-tex">no</span></div>
       </div>
     </div>
   </div>
 </div>
 
 <script src="r5900.js"></script>
+<script src="vu.js"></script>
 <script src="kernel.js"></script>
 <script src="gs.js"></script>
 <script>
@@ -76,6 +79,8 @@
   const log = (t) => { $('out').textContent += t + '\n'; $('out').scrollTop = 1e9; };
   const kernel = createKernel(cpu, log);
   cpu.syscall = kernel.handler;
+  VU0.init(false, log);
+  VU1.init(true, log);
   GS.init($('canvas'), log);
   let reload = null;
 
@@ -86,8 +91,9 @@
   }
   requestAnimationFrame(presentLoop);
 
-  const ks = kernel.state();
-  ks.onVSync = () => { GS.present(); };
+  // Hook de VSync
+  const kstate = kernel.state();
+  kstate.onVSync = () => { GS.present(); };
 
   function show() {
     let s = 'pc ' + hex(cpu.pc) + '   hi ' + hex(cpu.hi) + '   lo ' + hex(cpu.lo) +
@@ -104,6 +110,7 @@
     $('s-sif').textContent = '0x' + (st.sifMscom || 0).toString(16);
     $('s-thr').textContent = st.threads.size;
     $('s-sem').textContent = st.semas.size;
+    $('s-tex').textContent = (GS.tex0 && GS.texReady) ? 'sí (' + GS.texW + 'x' + GS.texH + ')' : 'no';
   }
 
   function guard(fn) {
@@ -119,153 +126,63 @@
   const ADDIU = (rt, rs, imm) => I(0x09, rs, rt, imm);
   const SW = (rt, rs, off) => I(0x2B, rs, rt, off);
 
-  // Programa de prueba: dibuja un triángulo rojo, uno verde y un sprite azul en GS,
-  // luego suma 1..10 y termina con Exit.
+  // Programa de prueba: 2 triángulos + 1 sprite, sin textura, y suma 1..10
   function loadTest() {
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
-
-    // $t0 = 0x10000000 (base HW)
     emit(LUI(8, 0x1000));
-
-    // Configuramos GS privilegiado (PMODE=0, BGCOLOR=negro, DISPFB1=0, DISPLAY1=0)
     emit(
       ADDIU(9, 0, 0),
-      SW(9, 8, 0x12000),   // PMODE = 0
-      SW(9, 8, 0x120E0),   // BGCOLOR = 0 (negro)
-      SW(9, 8, 0x12070),   // DISPFB1 = 0
-      SW(9, 8, 0x12080),   // DISPLAY1 = 0
+      SW(9, 8, 0x12000),
+      SW(9, 8, 0x120E0),
+      SW(9, 8, 0x12070),
+      SW(9, 8, 0x12080),
+    );
+    emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
+
+    // Triángulo rojo
+    const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
+    emit(
+      ADDIU(11, 0, 1), SW(11, 10, 0),
+      LUI(11, 0x1000), SW(11, 10, 0),
+      ADDIU(11, 0, 25), SW(11, 10, 0),
+      ADDIU(11, 0, 0xFF), SW(11, 10, 0),
+      ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
+      LUI(11, 0x0064), ORI(11, 11, 100), SW(11, 10, 0),
+      LUI(11, 0x0064), ORI(11, 11, 300), SW(11, 10, 0),
+      LUI(11, 0x012C), ORI(11, 11, 200), SW(11, 10, 0),
     );
 
-    // --- Triángulo rojo ---
-    // Escribimos el paquete A+D manualmente:
-    //   1) REG: nreg=4, regs = PRIM(0), COLOR(3), XYZ2(5), XYZ2(5)
-    //   Pero el formato real es: DATA primero, luego REG.
-    //   Para simplificar, emitimos DATA en orden y luego el REG que los agrupa.
-    // PRIM (reg 0) con primType=2 (triángulo), color rojo como atributo IIP=0 -> flat
-    //   valor = (0x80<<0)|(0x00<<8)|(0x00<<16) | (2<<27)  -- primType en bits 27-29
-    //   (por simplicidad: escribimos PRIM con tipo y datos de color en REG de primitiva)
-    // Usamos el flujo del GS:
-    //   - REG PRIM (reg 0): primType en bits 27..29, IIP bit 30
-    //   - COLOR (reg 3): r,g,b
-    //   - XYZ2 (reg 5) x 3
-    // En el formato A+D:
-    //   DATA se emiten primero con el reg actual, luego el REG cambia el reg para el siguiente DATA.
-    // El orden real es: primer DATA tras un REG corresponde a ese REG.
-    // Para hacerlo simple, emitimos las palabras en el orden que espera processGifData:
-    //   - Primera palabra REG con NREG=1 para fijar PRIM
-    //   - DATA de PRIM (fija primType)
-    //   - REG para fijar COLOR
-    //   - DATA de COLOR
-    //   - REG para fijar XYZ2
-    //   - DATA x 3 (vértices)
-    //   - REG con EOP=1 para cerrar
-    //
-    // El offset del GIF en HW es 0x3000. GIF_DATA está en 0x3060 -> 0x3060 + $t0
-    // Necesitamos escribir el offset 0x3060 dentro de $t0 (0x10000000) con un addiu o lui.
-    // Como 0x3060 > 0x7FFF, usamos lui+ori en $t1.
+    // Triángulo verde
     emit(
-      LUI(10, 0x1000),        // $t1 = 0x10000000
-      ORI(10, 10, 0x3060),    // $t1 = 0x10003060 (GIF_DATA)
-    );
-
-    // PRIM: primType=2 (triángulo), IIP=0. Valor = (2 << 27) = 0x10000000
-    //   REG word: nreg=1, reg=0, eop=0 -> (0<<3) | (0<<0) = 0, | (1<<0) = 1
-    //   valor REG = (nreg=1) | (reg0<<3) = 1
-    emit(
-      ADDIU(11, 0, 1),        // $t2 = 1 (REG: nreg=1, reg=PRIM)
-      SW(11, 10, 0),          // GIF_DATA = REG PRIM
-      LUI(11, 0x1000),        // $t2 = 0x10000000 (DATA PRIM: primType=2, IIP=0)
-      SW(11, 10, 0),          // GIF_DATA = PRIM
-    );
-
-    // COLOR (reg 3) rojo: r=0xFF, g=0, b=0 -> 0x000000FF
-    //   REG word: nreg=1, reg=3, eop=0 -> (1) | (3<<3) = 1 | 24 = 25
-    emit(
-      ADDIU(11, 0, 25),       // $t2 = REG: nreg=1, reg=COLOR
-      SW(11, 10, 0),          // GIF_DATA = REG COLOR
-      ADDIU(11, 0, 0xFF),     // $t2 = color rojo
-      SW(11, 10, 0),          // GIF_DATA = COLOR
-    );
-
-    // XYZ2 (reg 5) x 3 vértices, con EOP en el REG final.
-    //   REG: nreg=3, regs = [5,5,5], eop=1 -> (3) | (5<<3)|(5<<7)|(5<<11) | (1<<15)
-    //   regs (12 bits) = 5 | (5<<4) | (5<<8) = 0x555
-    //   word = 3 | (0x555 << 3) | (1 << 15) = 3 | 0x2AA8 | 0x8000 = 0xAAAB
-    const vtxReg = 3 | (0x555 << 3) | (1 << 15); // 0xAAAB
-
-    // Un triángulo: (100,100), (300,100), (200,300)
-    //   XYZ2 empaqueta X en bits 0..15, Y en bits 16..31.
-    //   Coordenadas en formato GS: valor = (x << 4) | (y << 4) << 16
-    //   (en nuestro GS, x>>4 se usa como píxel, así que pasamos x<<4)
-    const xyz = (x, y) => (((x & 0xFFFF) << 0) | ((y & 0xFFFF) << 16)) >>> 0;
-    emit(
-      ADDIU(11, 0, vtxReg & 0xFFFF),
-      SW(11, 10, 0),          // REG: nreg=3, regs=XYZ2 x3, EOP=1
-    );
-    // DATA de los 3 vértices. Usamos LUI+ORI para construir el valor.
-    // Para simplificar, cada xyz = (y << 16) | x, ambos < 0xFFFF.
-    // Vértice 1: (100, 100)
-    emit(
-      LUI(11, 0x0064),        // $t2 = 0x00640000 (y=100 en bits altos)
-      ORI(11, 11, 100),       // $t2 |= 100 (x en bits bajos)  -> 0x00640064
-      SW(11, 10, 0),          // GIF_DATA = vértice 1
-      // Vértice 2: (300, 100)
-      LUI(11, 0x0064),
-      ORI(11, 11, 300),
-      SW(11, 10, 0),
-      // Vértice 3: (200, 300)
-      LUI(11, 0x012C),
-      ORI(11, 11, 200),
-      SW(11, 10, 0),
-    );
-
-    // --- Triángulo verde ---
-    emit(
-      ADDIU(11, 0, 1), SW(11, 10, 0),  // REG PRIM
-      LUI(11, 0x1000), SW(11, 10, 0),  // PRIM data
-      ADDIU(11, 0, 25), SW(11, 10, 0), // REG COLOR
-      LUI(11, 0x0000), ORI(11, 11, 0xFF00), SW(11, 10, 0), // color verde
-      ADDIU(11, 0, vtxReg & 0xFFFF), SW(11, 10, 0), // REG XYZ2 x3 EOP
-      // Vértices: (400,100), (600,100), (500,300)
+      ADDIU(11, 0, 1), SW(11, 10, 0),
+      LUI(11, 0x1000), SW(11, 10, 0),
+      ADDIU(11, 0, 25), SW(11, 10, 0),
+      LUI(11, 0x00FF), SW(11, 10, 0),
+      ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
       LUI(11, 0x0064), ORI(11, 11, 400), SW(11, 10, 0),
       LUI(11, 0x0064), ORI(11, 11, 600), SW(11, 10, 0),
       LUI(11, 0x012C), ORI(11, 11, 500), SW(11, 10, 0),
     );
 
-    // --- Sprite azul ---
-    // PRIM primType=0 (sprite), nreg=1. Después COLOR azul, XYZ2 x2 con EOP
-    emit(
-      ADDIU(11, 0, 1), SW(11, 10, 0),  // REG PRIM
-      ADDIU(11, 0, 0), SW(11, 10, 0),  // PRIM data: primType=0 (sprite)
-      ADDIU(11, 0, 25), SW(11, 10, 0), // REG COLOR
-      LUI(11, 0x00FF), SW(11, 10, 0),  // color azul (b=0xFF en bits 16..23 -> 0xFF0000... espera,
-                                       // en GS el color es r,g,b en bytes 0,1,2. Para azul: b=0xFF en bits 16..23 = 0xFF0000)
-      // REG: nreg=2, regs=[5,5], eop=1 -> (2) | ((5 | 5<<4)<<3) | (1<<15)
-      // regs = 0x55, word = 2 | (0x55 << 3) | 0x8000 = 2 | 0x2A8 | 0x8000 = 0x82AA
-      // En decimal: 33450
-    );
+    // Sprite azul
     const sprReg = 2 | (0x55 << 3) | (1 << 15);
     emit(
-      ADDIU(11, 0, sprReg & 0xFFFF),
-      SW(11, 10, 0),
-      // Vértices del sprite: (50,50) y (150,150)
+      ADDIU(11, 0, 1), SW(11, 10, 0),
+      ADDIU(11, 0, 0), SW(11, 10, 0),
+      ADDIU(11, 0, 25), SW(11, 10, 0),
+      LUI(11, 0x00FF), SW(11, 10, 0),
+      ADDIU(11, 0, sprReg & 0xFFFF), SW(11, 10, 0),
       LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
       LUI(11, 0x0096), ORI(11, 11, 150), SW(11, 10, 0),
     );
 
-    // --- Cálculo 1..10 en $a0, luego Exit ---
+    // Suma 1..10 y Exit
     emit(
-      ADDIU(8, 0, 0),         // $t0 = 0 (suma)
-      ADDIU(9, 0, 1),         // $t1 = 1 (i)
-      ADDIU(10, 0, 11),       // $t2 = 11 (límite)
-      R(8, 9, 8, 0, 0x21),    // loop: addu $t0, $t0, $t1
-      ADDIU(9, 9, 1),         // addiu $t1, $t1, 1
-      I(5, 9, 10, -4),        // bne $t1, $t2, loop
-      0,                      // nop (delay slot)
-      R(8, 0, 4, 0, 0x21),    // addu $a0, $t0, $zero
-      ADDIU(3, 0, 0x04),      // addiu $v1, $zero, 0x04 (Exit)
-      R(0, 0, 0, 0, 0x0C),    // syscall
+      ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
+      R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
+      R(8, 0, 4, 0, 0x21),
+      ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
     );
 
     cpu.ram.fill(0);
@@ -275,10 +192,84 @@
     GS.resetState();
     GS.framebuffer.fill(0xFF000000);
     GS.present();
-    log('Programa de prueba cargado. Dibuja 2 triángulos y 1 sprite. Suma 1..10 en a0 = 55. Termina con Exit (0x04).');
+    log('Programa de prueba cargado: 2 triángulos + 1 sprite. Suma 1..10 en a0 = 55. Termina con Exit (0x04).');
+  }
+
+  // Programa de prueba con textura: crea una textura 8x8 en RAM 0x200000 y dibuja un triángulo texturizado.
+  function loadTestTex() {
+    // Textura 8x8 RGBA32: damero rojo/blanco
+    const texBase = 0x00200000;
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const isRed = (x + y) & 1;
+        const r = 0xFF, g = isRed ? 0x00 : 0xFF, b = isRed ? 0x00 : 0xFF, a = 0xFF;
+        const rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+        cpu.dv.setUint32(texBase + (y * 8 + x) * 4, rgba, true);
+      }
+    }
+    const prog = [];
+    const emit = (...ws) => prog.push(...ws);
+    emit(LUI(8, 0x1000));
+    emit(
+      ADDIU(9, 0, 0),
+      SW(9, 8, 0x12000),
+      SW(9, 8, 0x120E0),
+      SW(9, 8, 0x12070),
+      SW(9, 8, 0x12080),
+    );
+    emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
+
+    // TEX0: TBP = 0x200000/256 = 0x2000, TBW=1, PSM=0, TW=3 (8), TH=3 (8)
+    // = 0x2000 | (1<<14) | (0<<20) | (3<<26) | (3<<30) = 0xCC004000
+    const TEX0 = (0x2000 | (1 << 14) | (0 << 20) | (3 << 26) | (3 << 30)) >>> 0;
+    emit(
+      ADDIU(11, 0, 57), SW(11, 10, 0),   // REG: nreg=1, reg=TEX0
+      LUI(11, (TEX0 >>> 16) & 0xFFFF), ORI(11, 11, TEX0 & 0xFFFF), SW(11, 10, 0),
+    );
+
+    // PRIM triángulo (TME no se chequea, usamos texReady)
+    emit(
+      ADDIU(11, 0, 1), SW(11, 10, 0),
+      LUI(11, 0x1000), SW(11, 10, 0),
+      ADDIU(11, 0, 25), SW(11, 10, 0),
+      LUI(11, 0x00FF), SW(11, 10, 0),
+    );
+
+    // UV para el primer vértice
+    emit(
+      ADDIU(11, 0, 177), SW(11, 10, 0),  // REG: nreg=1, reg=UV (22)
+      ADDIU(11, 0, 0), SW(11, 10, 0),    // DATA UV = (0,0)
+    );
+
+    // XYZ2 x 3 EOP
+    const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
+    emit(
+      ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
+      LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
+      LUI(11, 0x0032), ORI(11, 11, 350), SW(11, 10, 0),
+      LUI(11, 0x015E), ORI(11, 11, 200), SW(11, 10, 0),
+    );
+
+    // Suma + Exit
+    emit(
+      ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
+      R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
+      R(8, 0, 4, 0, 0x21),
+      ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
+    );
+
+    // No limpiamos RAM: la textura ya está en 0x200000 y el programa en 0x100000
+    prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
+    cpu.reset(0x00100000);
+    kernel.reset();
+    GS.resetState();
+    GS.framebuffer.fill(0xFF000000);
+    GS.present();
+    log('Programa con textura 8x8 damero rojo/blanco cargado. La textura se sube al configurar TEX0.');
   }
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
+  $('testtex').onclick = () => { reload = loadTestTex; $('out').textContent = ''; loadTestTex(); show(); };
   $('reset').onclick = () => {
     if (reload) { $('out').textContent = ''; reload(); }
     show();
