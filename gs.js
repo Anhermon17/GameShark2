@@ -1,5 +1,5 @@
 // Rasterizer GS con texturas y UVs por vértice.
-// UV es el registro 0x03 del GIF (no 0x16). RGBAQ es el 0x01.
+// UV es el registro 0x03 del GIF. RGBAQ es el 0x01.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -117,7 +117,6 @@ const GS = {
   processGifReg(reg, v) {
     switch (reg) {
       case 0x00: {
-        // PRIM
         this.rgb[0] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
         this.primType = (v >>> 27) & 7;
         this.iip = (v >>> 30) & 1;
@@ -127,17 +126,15 @@ const GS = {
         break;
       }
       case 0x01: {
-        // RGBAQ: color + Q (usamos los 3 bytes bajos como color)
+        // RGBAQ: color + Q
         this.curColor = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
         break;
       }
-      case 0x02: break; // ST (coordenadas de textura alternativas)
+      case 0x02: break; // ST
       case 0x03: {
         // UV: U en bits 0..13, V en bits 16..29. Punto fijo con 4 bits frac.
         const u = v & 0x3FFF, vv = (v >>> 16) & 0x3FFF;
         this.curUV = [u / 16, vv / 16];
-        // Si el siguiente registro pendiente es XYZ2/XYZ3, guardamos el UV
-        // para que se use en el siguiente vértice.
         if (this.pendingRegs.length > 0) {
           const next = this.pendingRegs[0];
           if (next === 0x05 || next === 0x06) {
@@ -147,13 +144,11 @@ const GS = {
         break;
       }
       case 0x04: {
-        // XYZF2
         const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
         this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
         break;
       }
       case 0x05: {
-        // XYZ2: X en bits 0-15, Y en bits 16-31
         const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
         this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
         break;
@@ -171,90 +166,64 @@ const GS = {
         this.uploadTexture();
         break;
       }
-      case 0x07: break; // TEX0_2
-      case 0x08: break; // CLAMP_1
-      case 0x09: break; // CLAMP_2
-      case 0x0A: this.fogcol = v; break; // FOG
-      case 0x0B: break; // XYZF3
+      case 0x07: break;
+      case 0x08: break;
+      case 0x09: break;
+      case 0x0A: this.fogcol = v; break;
+      case 0x0B: break;
       case 0x0C: {
-        // XYZ3
         const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
         this.pushVertex(x << 4, y << 4, this.curUV[0], this.curUV[1]);
         break;
       }
-      case 0x0D: break; // TEX1_1
-      case 0x0E: break; // TEX1_2
-      case 0x0F: break; // TEX2_1
-      case 0x10: break; // TEX2_2
+      case 0x0D: break;
+      case 0x0E: break;
+      case 0x0F: break;
+      case 0x10: break;
       case 0x11: {
-        // XYOFFSET_1
         this.offsetX = v & 0xFFFF;
         this.offsetY = (v >>> 16) & 0xFFFF;
         break;
       }
-      case 0x12: break; // XYOFFSET_2
-      case 0x13: this.prmod = v; break; // PRMOD
-      case 0x14: {
-        // PRMODE
-        break;
-      }
-      case 0x15: break; // PRMOD / PRMODE
-      case 0x16: break; // PRMODE
-      case 0x17: break; // PRMODE
+      case 0x12: break;
+      case 0x13: this.prmod = v; break;
+      case 0x14: break;
+      case 0x15: break;
+      case 0x16: break;
+      case 0x17: break;
       case 0x18: {
-        // SCISSOR_1: X1 en bits 0-15, Y1 en bits 16-31
         this.scissorX1 = (v & 0x7FF) << 4;
         this.scissorY1 = ((v >>> 16) & 0x7FF) << 4;
         break;
       }
-      case 0x19: break; // SCISSOR_2
+      case 0x19: break;
       case 0x1A: {
-        // SCISSOR_2
         this.scissorX2 = (v & 0x7FF) << 4;
         this.scissorY2 = ((v >>> 16) & 0x7FF) << 4;
         break;
       }
-      case 0x1B: {
-        // ALPHA_1
-        this.alpha = v;
-        break;
-      }
-      case 0x1C: break; // ALPHA_2
-      case 0x1D: {
-        // DTEST_1 (TEST)
-        this.test = v;
-        break;
-      }
-      case 0x1E: break; // DTEST_2
-      case 0x1F: {
-        // DTHE (FBA)
-        this.fba = v;
-        break;
-      }
-      case 0x20: break; // COLCLAMP
-      case 0x21: break; // FRAME_1
+      case 0x1B: this.alpha = v; break;
+      case 0x1C: break;
+      case 0x1D: this.test = v; break;
+      case 0x1E: break;
+      case 0x1F: this.fba = v; break;
+      case 0x20: break;
+      case 0x21: break;
       case 0x22: {
-        // FRAME_2
         this.fbw = (v & 0x3F) * 64;
         this.fbh = ((v >>> 6) & 0x3FF) * 2;
         this.fbp = (v >>> 16) & 0x1FFF;
         break;
       }
-      case 0x23: {
-        // ZBUF_1
-        break;
-      }
-      case 0x24: {
-        // ZBUF_2
-        break;
-      }
-      case 0x25: break; // BITBLTBUF
-      case 0x26: break; // TRXPOS
-      case 0x27: break; // TRXREG
-      case 0x28: break; // TRXDIR
-      case 0x29: this.flushPacket(); break; // EOP / REND (a veces 0x15)
+      case 0x23: break;
+      case 0x24: break;
+      case 0x25: break;
+      case 0x26: break;
+      case 0x27: break;
+      case 0x28: break;
+      case 0x29: this.flushPacket(); break;
       case 0x2A: break;
-      case 0x30: break; // MASK
+      case 0x30: break;
       case 0x31: break;
       case 0x32: break;
       case 0x35: break;
@@ -314,7 +283,21 @@ const GS = {
       }
     }
     this.texReady = true;
-    if (this.verbose && this.log) this.log('uploadTexture: ' + W + 'x' + H + ' psm=' + psm);
+    if (this.verbose && this.log) {
+      // Diagnóstico: contar rojos y blancos en la textura
+      let reds = 0, whites = 0, others = 0;
+      for (let i = 0; i < this.tex.length; i++) {
+        const v = this.tex[i];
+        const r = (v & 0x1F) << 3;
+        const g = ((v >>> 5) & 0x1F) << 3;
+        const b = ((v >>> 10) & 0x1F) << 3;
+        if (r > 200 && g < 50 && b < 50) reds++;
+        else if (r > 200 && g > 200 && b > 200) whites++;
+        else others++;
+      }
+      this.log('uploadTexture: ' + W + 'x' + H + ' psm=' + psm +
+               ' → ' + reds + ' rojos, ' + whites + ' blancos, ' + others + ' otros, total ' + this.tex.length);
+    }
   },
 
   sampleTex(u, v) {
@@ -392,6 +375,7 @@ const GS = {
     const sign = area > 0 ? 1 : -1;
     const colA = a.color, colB = b.color, colC = c.color;
     let drawn = 0;
+    let redsDrawn = 0, whitesDrawn = 0;
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const w0 = ((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)) * sign;
@@ -406,6 +390,8 @@ const GS = {
             const v = a.v * l0 + b.v * l1 + c.v * l2;
             const tx = this.sampleTex(u, v);
             r = tx & 0xFF; g = (tx >>> 8) & 0xFF; bl = (tx >>> 16) & 0xFF;
+            if (r > 200 && g < 50 && bl < 50) redsDrawn++;
+            else if (r > 200 && g > 200 && bl > 200) whitesDrawn++;
           } else if (useGouraud) {
             r = (colA[0] * l0 + colB[0] * l1 + colC[0] * l2) | 0;
             g = (colA[1] * l0 + colB[1] * l1 + colC[1] * l2) | 0;
@@ -418,7 +404,9 @@ const GS = {
         }
       }
     }
-    if (this.verbose && this.log) this.log('  píxeles dibujados: ' + drawn);
+    if (this.verbose && this.log) {
+      this.log('  píxeles dibujados: ' + drawn + (useTex ? ' (' + redsDrawn + ' rojos, ' + whitesDrawn + ' blancos)' : ''));
+    }
   },
 
   fillSprite(x, y, w, h, a, b) {
