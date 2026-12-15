@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con traza, carga segura de ELF y log de segmentos PT_LOAD.
+// Núcleo del Emotion Engine (MIPS R5900) con traza, carga segura de ELF y diagnóstico completo de PH.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v17 ELF Segments + Trace';
+const R5900_VERSION = 'R5900 v18 Full ELF PH Dump + Trace';
 
 class R5900 {
   constructor() {
@@ -462,23 +462,45 @@ function loadELF(cpu, buf) {
   if (buf.byteLength < 52 || dv.getUint32(0, false) !== 0x7F454C46) throw new Error('No es un archivo ELF');
   if (dv.getUint8(4) !== 1 || dv.getUint8(5) !== 1) throw new Error('Se esperaba un ELF de 32 bits little-endian');
   if (dv.getUint16(18, true) !== 8) throw new Error('El ELF no es de MIPS');
-  const entry = dv.getUint32(24, true), phoff = dv.getUint32(28, true);
-  const phentsize = dv.getUint16(42, true), phnum = dv.getUint16(44, true);
+
+  const entry = dv.getUint32(24, true);
+  const phoff = dv.getUint32(28, true);
+  const phentsize = dv.getUint16(42, true);
+  const phnum = dv.getUint16(44, true);
+
+  if (typeof console !== 'undefined') {
+    console.log(`ELF entry=0x${hex(entry)} phoff=0x${phoff.toString(16)} phnum=${phnum}`);
+  }
+
   cpu.ram.fill(0);
+
   for (let k = 0; k < phnum; k++) {
     const o = phoff + k * phentsize;
-    if (dv.getUint32(o, true) !== 1) continue;
-    const off = dv.getUint32(o + 4, true), vaddr = dv.getUint32(o + 8, true);
-    const filesz = dv.getUint32(o + 16, true), memsz = dv.getUint32(o + 20, true);
+    if (o + phentsize > buf.byteLength) break;
+
+    const pType = dv.getUint32(o, true);
+    const off = dv.getUint32(o + 4, true);
+    const vaddr = dv.getUint32(o + 8, true);
+    const paddr = dv.getUint32(o + 12, true);
+    const filesz = dv.getUint32(o + 16, true);
+    const memsz = dv.getUint32(o + 20, true);
+
     if (typeof console !== 'undefined') {
-      console.log(`Segmento ${k}: vaddr=0x${hex(vaddr)} filesz=0x${filesz.toString(16)} memsz=0x${memsz.toString(16)}`);
+      console.log(
+        `PH[${k}] type=0x${pType.toString(16)} off=0x${off.toString(16)} ` +
+        `vaddr=0x${hex(vaddr)} paddr=0x${hex(paddr)} filesz=0x${filesz.toString(16)} memsz=0x${memsz.toString(16)}`
+      );
     }
+
+    if (pType !== 1) continue;
+
     const dst = vaddr & 0x1FFFFFFF;
     if (dst + memsz > RAM_SIZE) throw new Error('Segmento fuera de la RAM: 0x' + hex(vaddr));
     const safeCopy = Math.min(filesz, Math.max(0, buf.byteLength - off));
     if (safeCopy > 0) cpu.ram.set(new Uint8Array(buf, off, safeCopy), dst);
     if (memsz > safeCopy) cpu.ram.fill(0, dst + safeCopy, dst + memsz);
   }
+
   cpu.reset(entry);
   return entry;
 }
