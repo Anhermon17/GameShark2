@@ -1,4 +1,4 @@
-// Kernel HLE del EE con scheduler cooperativo y hardware simulado.
+// Kernel HLE del EE con scheduler cooperativo, hardware simulado y hooks a GS/VU.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -16,6 +16,7 @@ const SYSCALL_NAMES = {
   0x7B: 'ExecOSD', 0x7E: 'MachineType', 0x7F: 'GetMemorySize',
 };
 
+// Offsets reales de hardware (desde 0x10000000)
 const HW = {
   T0_COUNT: 0x00000, T0_MODE: 0x00010, T0_COMP: 0x00020, T0_HOLD: 0x00030,
   T1_COUNT: 0x00800, T1_MODE: 0x00810, T1_COMP: 0x00820, T1_HOLD: 0x00830,
@@ -56,8 +57,6 @@ function createKernel(cpu, log) {
   const hx = (v) => '0x' + hex(v);
   const word = (addr) => cpu.dv.getInt32(cpu.phys(addr, 4), true);
   const uword = (addr) => cpu.dv.getUint32(cpu.phys(addr, 4), true);
-
-  const hwRead = (off) => cpu.hwDv.getUint32(off & (HW_SIZE - 1), true);
   const hwWrite = (off, v) => cpu.hwDv.setUint32(off & (HW_SIZE - 1), v >>> 0, true);
 
   function onHwWrite(off, v) {
@@ -96,6 +95,9 @@ function createKernel(cpu, log) {
     }
   }
 
+  // Interceptamos escrituras a hardware para:
+  //  - notificar al kernel (onHwWrite)
+  //  - pasar GIF_DATA y GS privilegiado al GS
   const origWrite32 = cpu.write32.bind(cpu);
   cpu.write32 = function (addr, v) {
     const r = this.region(addr);
@@ -172,8 +174,7 @@ function createKernel(cpu, log) {
     0x20: () => {
       const p = arg(0), id = k.nextId++;
       const t = { id, func: uword(p + 4), stack: uword(p + 8), size: uword(p + 12),
-                  prio: word(p + 20), status: 0, gp: word(p + 0),
-                  ctx: null };
+                  prio: word(p + 20), status: 0, gp: word(p + 0), ctx: null };
       k.threads.set(id, t);
       ret(id);
     },
@@ -197,7 +198,7 @@ function createKernel(cpu, log) {
     0x2B: () => ret(0),
     0x2F: () => ret(k.currentThread),
     0x30: () => ret(0), 0x31: () => ret(0),
-    0x32: () => { log('  SleepThread: ignorado'); ret(0); },
+    0x32: () => { log('  SleepThread: ignorado (sin scheduler real)'); ret(0); },
     0x33: () => ret(0), 0x35: () => ret(0),
     0x37: () => ret(0), 0x39: () => ret(0), 0x3B: () => ret(0),
     0x3C: () => {
