@@ -7,80 +7,83 @@
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
-  body { margin:0; padding:20px 16px 48px; background:var(--bg); color:var(--text); font:15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { margin:0; padding:16px 12px 48px; background:var(--bg); color:var(--text); font:14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .wrap { max-width: 1200px; margin: 0 auto; }
-  h1 { font-size: clamp(1.4rem, 4vw, 2rem); font-weight: 300; margin: 0 0 4px; }
-  h2 { font-size: 1rem; font-weight: 600; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  h1 { font-size: clamp(1.3rem, 4vw, 2rem); font-weight: 300; margin: 0 0 4px; }
+  h2 { font-size: 0.85rem; font-weight: 600; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
   p { color: var(--muted); margin: 0 0 16px; max-width: 70ch; }
-  .row { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; align-items:center; }
-  .btn { min-height:40px; padding:0 14px; border-radius:9px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; align-items:center; }
+  .btn { min-height:44px; padding:0 12px; border-radius:9px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; font-size:13px; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#0a1024; }
   .btn:hover { border-color: var(--accent); }
   .btn:disabled { opacity:0.5; cursor:not-allowed; }
-  .btn:focus-visible { outline:3px solid #fff; outline-offset:2px; }
-  pre { margin:0 0 12px; padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:9px; overflow:auto; font:12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
-  #out { min-height:100px; max-height:260px; white-space:pre-wrap; }
-  #regs { max-height:220px; }
-  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+  pre { margin:0 0 10px; padding:10px; background:var(--panel); border:1px solid var(--line); border-radius:9px; overflow:auto; font:11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
+  #out { min-height:80px; max-height:200px; white-space:pre-wrap; }
+  #regs { max-height:160px; }
+  #diag { min-height:120px; max-height:300px; overflow:auto; white-space:pre-wrap; background:#111a3b; border:1px solid #26356b; border-radius:9px; padding:10px; font:11px/1.45 ui-monospace, monospace; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
   @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
-  #canvas { width:100%; max-width:480px; height:270px; background:#000; border:1px solid var(--line); border-radius:6px; display:block; }
-  .stat { display:flex; justify-content:space-between; padding:2px 0; border-bottom:1px dashed var(--line); font-family: ui-monospace, monospace; font-size:12px; }
+  #canvas { width:100%; height:auto; background:#000; border:1px solid var(--line); border-radius:6px; display:block; }
+  .stat { display:flex; justify-content:space-between; padding:2px 0; border-bottom:1px dashed var(--line); font-family: ui-monospace, monospace; font-size:11px; }
   .stat span:last-child { color: var(--accent); }
-  .dmac-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap:4px; font-family: ui-monospace, monospace; font-size:11px; margin-top:8px; }
-  .dmac-cell { padding:4px 6px; border:1px solid var(--line); border-radius:4px; text-align:center; }
+  .dmac-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap:4px; font-family: ui-monospace, monospace; font-size:10px; margin-top:8px; }
+  .dmac-cell { padding:4px 2px; border:1px solid var(--line); border-radius:4px; text-align:center; }
   .dmac-cell.active { background: var(--accent); color:#0a1024; font-weight:700; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 6: CPU R5900 con FPU, VU0/VU1, kernel HLE con DMAC completo (normal + chain), scheduler cooperativo, hardware simulado, cargador de ELF y BIOS, GS con texturas y color interpolado.</p>
+  <p>Hito 6: CPU R5900 con FPU, VU0/VU1, kernel HLE con DMAC completo, scheduler cooperativo, hardware simulado, cargador de ELF y BIOS, GS con texturas.</p>
 
   <div class="row">
-    <button class="btn primary" id="test" type="button">Programa de prueba</button>
+    <button class="btn primary" id="test" type="button">Prueba formas</button>
     <button class="btn" id="testtex" type="button">Prueba textura</button>
     <button class="btn" id="testdmac" type="button">Prueba DMAC+GIF</button>
-    <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
-    <label class="btn">Cargar BIOS<input id="bios" type="file" hidden></label>
+    <label class="btn">ELF<input id="elf" type="file" hidden></label>
+    <label class="btn">BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
     <button class="btn" id="run" type="button">Ejecutar</button>
     <button class="btn" id="reset" type="button">Reiniciar</button>
+    <button class="btn" id="cleardiag" type="button">Limpiar diag</button>
   </div>
 
   <div class="grid">
     <div>
-      <h2>Estado de la CPU</h2>
+      <h2>Estado CPU</h2>
       <pre id="regs"></pre>
       <h2>Consola</h2>
       <pre id="out"></pre>
+      <h2>Diagnóstico</h2>
+      <div id="diag"></div>
     </div>
     <div>
       <h2>Salida GS</h2>
       <canvas id="canvas" width="640" height="448"></canvas>
-      <div style="margin-top:12px">
+      <div style="margin-top:10px">
         <div class="stat"><span>VSync</span><span id="s-vsync">0</span></div>
         <div class="stat"><span>GS PMODE</span><span id="s-pmode">0x0</span></div>
         <div class="stat"><span>GS CSR</span><span id="s-csr">0x0</span></div>
-        <div class="stat"><span>GS IMR</span><span id="s-imr">0x0</span></div>
         <div class="stat"><span>DMAC STAT</span><span id="s-dmac">0x0</span></div>
         <div class="stat"><span>INTC MASK</span><span id="s-intc">0x0</span></div>
-        <div class="stat"><span>SIF MSCOM</span><span id="s-sif">0x0</span></div>
         <div class="stat"><span>Hilos vivos</span><span id="s-thr">0</span></div>
         <div class="stat"><span>Semáforos</span><span id="s-sem">0</span></div>
-        <div class="stat"><span>Textura activa</span><span id="s-tex">no</span></div>
+        <div class="stat"><span>Textura</span><span id="s-tex">no</span></div>
+        <div class="stat"><span>PrimType</span><span id="s-prim">0</span></div>
+        <div class="stat"><span>Cola GS</span><span id="s-q">0</span></div>
       </div>
-      <h2 style="margin-top:12px">Canales DMAC</h2>
+      <h2 style="margin-top:10px">DMAC</h2>
       <div class="dmac-grid" id="dmac-grid">
-        <div class="dmac-cell" data-ch="0">ch0<br><span>VIF0</span></div>
-        <div class="dmac-cell" data-ch="1">ch1<br><span>VIF1</span></div>
-        <div class="dmac-cell" data-ch="2">ch2<br><span>GIF</span></div>
-        <div class="dmac-cell" data-ch="3">ch3<br><span>FIPU</span></div>
-        <div class="dmac-cell" data-ch="4">ch4<br><span>TIPU</span></div>
-        <div class="dmac-cell" data-ch="5">ch5<br><span>SIF0</span></div>
-        <div class="dmac-cell" data-ch="6">ch6<br><span>SIF1</span></div>
-        <div class="dmac-cell" data-ch="7">ch7<br><span>SIF2</span></div>
-        <div class="dmac-cell" data-ch="8">ch8<br><span>FSPR</span></div>
-        <div class="dmac-cell" data-ch="9">ch9<br><span>TSPR</span></div>
+        <div class="dmac-cell" data-ch="0">ch0<br>VIF0</div>
+        <div class="dmac-cell" data-ch="1">ch1<br>VIF1</div>
+        <div class="dmac-cell" data-ch="2">ch2<br>GIF</div>
+        <div class="dmac-cell" data-ch="3">ch3<br>FIPU</div>
+        <div class="dmac-cell" data-ch="4">ch4<br>TIPU</div>
+        <div class="dmac-cell" data-ch="5">ch5<br>SIF0</div>
+        <div class="dmac-cell" data-ch="6">ch6<br>SIF1</div>
+        <div class="dmac-cell" data-ch="7">ch7<br>SIF2</div>
+        <div class="dmac-cell" data-ch="8">ch8<br>FSPR</div>
+        <div class="dmac-cell" data-ch="9">ch9<br>TSPR</div>
       </div>
     </div>
   </div>
@@ -93,7 +96,22 @@
 <script>
   const cpu = new R5900();
   const $ = (id) => document.getElementById(id);
-  const log = (t) => { $('out').textContent += t + '\n'; $('out').scrollTop = 1e9; };
+  const diagEl = $('diag');
+
+  // log principal: va a consola y a #out
+  const log = (t) => {
+    $('out').textContent += t + '\n';
+    $('out').scrollTop = 1e9;
+    // También a diagnóstico si es relevante
+    if (t.includes('GIF word') || t.includes('GS_DATA') ||
+        t.includes('fillTri') || t.includes('present()') ||
+        t.includes('DMAC ch') || t.includes('uploadTexture') ||
+        t.includes('píxeles dibujados') || t.includes('área=0')) {
+      diagEl.textContent += t + '\n';
+      diagEl.scrollTop = 1e9;
+    }
+  };
+
   const kernel = createKernel(cpu, log);
   cpu.syscall = kernel.handler;
   VU0.init(false, log);
@@ -101,14 +119,12 @@
   GS.init($('canvas'), log);
   let reload = null;
 
-  // Presentación por rAF
   function presentLoop() {
     if (GS.frameReady) { GS.present(); GS.frameReady = false; }
     requestAnimationFrame(presentLoop);
   }
   requestAnimationFrame(presentLoop);
 
-  // Hook de VSync
   const kstate = kernel.state();
   kstate.onVSync = () => { GS.present(); };
 
@@ -121,15 +137,13 @@
     $('s-vsync').textContent = st.vsync;
     $('s-pmode').textContent = '0x' + (st.gsPmode || 0).toString(16);
     $('s-csr').textContent = '0x' + (st.gsCsr || 0).toString(16);
-    $('s-imr').textContent = '0x' + (st.gsImr || 0).toString(16);
     $('s-dmac').textContent = '0x' + (st.dmacStat || 0).toString(16);
     $('s-intc').textContent = '0x' + (st.intrMask || 0).toString(16);
-    $('s-sif').textContent = '0x' + (st.sifMscom || 0).toString(16);
     $('s-thr').textContent = st.threads.size;
     $('s-sem').textContent = st.semas.size;
     $('s-tex').textContent = (GS.tex0 && GS.texReady) ? 'sí (' + GS.texW + 'x' + GS.texH + ')' : 'no';
-
-    // Canales DMAC activos
+    $('s-prim').textContent = GS.primType;
+    $('s-q').textContent = GS.queue.length;
     if (kernel.dmacState) {
       const dm = kernel.dmacState();
       document.querySelectorAll('#dmac-grid .dmac-cell').forEach(el => {
@@ -154,7 +168,6 @@
   const ADDIU = (rt, rs, imm) => I(0x09, rs, rt, imm);
   const SW = (rt, rs, off) => I(0x2B, rs, rt, off);
 
-  // --- Prueba 1: 2 triángulos + 1 sprite sin textura ---
   function loadTest() {
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
@@ -167,7 +180,6 @@
       SW(9, 8, 0x12080),
     );
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
-
     const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
@@ -179,7 +191,6 @@
       LUI(11, 0x0064), ORI(11, 11, 300), SW(11, 10, 0),
       LUI(11, 0x012C), ORI(11, 11, 200), SW(11, 10, 0),
     );
-
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
@@ -190,7 +201,6 @@
       LUI(11, 0x0064), ORI(11, 11, 600), SW(11, 10, 0),
       LUI(11, 0x012C), ORI(11, 11, 500), SW(11, 10, 0),
     );
-
     const sprReg = 2 | (0x55 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
@@ -201,14 +211,12 @@
       LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
       LUI(11, 0x0096), ORI(11, 11, 150), SW(11, 10, 0),
     );
-
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
       R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
       R(8, 0, 4, 0, 0x21),
       ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
     );
-
     cpu.ram.fill(0);
     prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
     cpu.reset(0x00100000);
@@ -219,7 +227,6 @@
     log('Programa de prueba: 2 triángulos + 1 sprite. Suma 1..10 en a0 = 55.');
   }
 
-  // --- Prueba 2: textura 8x8 ---
   function loadTestTex() {
     const texBase = 0x00200000;
     for (let y = 0; y < 8; y++) {
@@ -241,25 +248,21 @@
       SW(9, 8, 0x12080),
     );
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
-
     const TEX0 = (0x2000 | (1 << 14) | (0 << 20) | (3 << 26) | (3 << 30)) >>> 0;
     emit(
       ADDIU(11, 0, 57), SW(11, 10, 0),
       LUI(11, (TEX0 >>> 16) & 0xFFFF), ORI(11, 11, TEX0 & 0xFFFF), SW(11, 10, 0),
     );
-
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
       ADDIU(11, 0, 25), SW(11, 10, 0),
       LUI(11, 0x00FF), SW(11, 10, 0),
     );
-
     emit(
       ADDIU(11, 0, 177), SW(11, 10, 0),
       ADDIU(11, 0, 0), SW(11, 10, 0),
     );
-
     const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
@@ -267,14 +270,12 @@
       LUI(11, 0x0032), ORI(11, 11, 350), SW(11, 10, 0),
       LUI(11, 0x015E), ORI(11, 11, 200), SW(11, 10, 0),
     );
-
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
       R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
       R(8, 0, 4, 0, 0x21),
       ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
     );
-
     prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
     cpu.reset(0x00100000);
     kernel.reset();
@@ -284,7 +285,6 @@
     log('Programa con textura 8x8 damero rojo/blanco cargado.');
   }
 
-  // --- Prueba 3: DMAC + GIF ---
   function loadTestDmac() {
     const pktAddr = 0x00300000;
     let p = pktAddr;
@@ -295,20 +295,16 @@
       writeWord(v);
     };
 
-    // Paquete GIF: triángulo rojo
-    writeReg(1, 0, false);
-    writeWord(0x10000000);  // PRIM: triángulo
-    writeReg(1, 3, false);
-    writeWord(0x000000FF);  // COLOR: rojo
+    // Primera construcción del paquete (para calcular qwc)
+    writeReg(1, 0, false); writeWord(0x10000000);
+    writeReg(1, 3, false); writeWord(0x000000FF);
     writeReg(3, 0x555, true);
     writeWord((100 << 0) | (100 << 16));
     writeWord((300 << 0) | (100 << 16));
     writeWord((200 << 0) | (300 << 16));
-
     const pktEnd = p;
     const qwc = (pktEnd - pktAddr) / 16;
 
-    // Programa MIPS: configura DMAC ch2 (GIF) y dispara
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
     emit(LUI(8, 0x1000));
@@ -317,11 +313,10 @@
       SW(9, 8, 0x12000),
       SW(9, 8, 0x120E0),
     );
-    // DMAC ch2 (GIF) base = 0x1000A000
     emit(
-      LUI(10, 0x0030), SW(10, 8, 0xA010),      // MADR = 0x300000
-      ADDIU(10, 0, qwc), SW(10, 8, 0xA020),    // QWC = qwc
-      ADDIU(10, 0, 0x101), SW(10, 8, 0xA000),  // CHCR = STR | DIR_FROMMEM
+      LUI(10, 0x0030), SW(10, 8, 0xA010),
+      ADDIU(10, 0, qwc), SW(10, 8, 0xA020),
+      ADDIU(10, 0, 0x101), SW(10, 8, 0xA000),
     );
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
@@ -331,7 +326,7 @@
     );
 
     cpu.ram.fill(0);
-    // Reconstruimos el paquete en 0x300000 (ram.fill lo borró)
+    // Reconstruir paquete DESPUÉS del fill(0) con p reiniciado
     p = pktAddr;
     writeReg(1, 0, false); writeWord(0x10000000);
     writeReg(1, 3, false); writeWord(0x000000FF);
@@ -346,16 +341,14 @@
     GS.resetState();
     GS.framebuffer.fill(0xFF000000);
     GS.present();
+    diagEl.textContent = '';
     log('Prueba DMAC+GIF: paquete en 0x300000 (' + qwc + ' qwords). Triángulo rojo vía DMAC ch2.');
   }
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
   $('testtex').onclick = () => { reload = loadTestTex; $('out').textContent = ''; loadTestTex(); show(); };
   $('testdmac').onclick = () => { reload = loadTestDmac; $('out').textContent = ''; loadTestDmac(); show(); };
-  $('reset').onclick = () => {
-    if (reload) { $('out').textContent = ''; reload(); }
-    show();
-  };
+  $('reset').onclick = () => { if (reload) { $('out').textContent = ''; reload(); } show(); };
   $('step').onclick = () => guard(() => cpu.step());
   $('run').onclick = () => guard(() => {
     const n0 = cpu.steps;
@@ -380,6 +373,7 @@
     show();
     e.target.value = '';
   };
+  $('cleardiag').onclick = () => { diagEl.textContent = ''; };
   show();
 </script>
 </body>
