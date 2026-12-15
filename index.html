@@ -16,7 +16,6 @@
   .btn { min-height:44px; padding:0 12px; border-radius:9px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; font-size:13px; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#0a1024; }
   .btn:hover { border-color: var(--accent); }
-  .btn:disabled { opacity:0.5; cursor:not-allowed; }
   pre { margin:0 0 10px; padding:10px; background:var(--panel); border:1px solid var(--line); border-radius:9px; overflow:auto; font:11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
   #out { min-height:80px; max-height:200px; white-space:pre-wrap; }
   #regs { max-height:160px; }
@@ -98,16 +97,12 @@
   const $ = (id) => document.getElementById(id);
   const diagEl = $('diag');
 
+  // log SIN FILTRO: todo va a consola y a diagnóstico
   const log = (t) => {
     $('out').textContent += t + '\n';
     $('out').scrollTop = 1e9;
-    if (t.includes('GIF word') || t.includes('GS_DATA') ||
-        t.includes('fillTri') || t.includes('present()') ||
-        t.includes('DMAC ch') || t.includes('uploadTexture') ||
-        t.includes('píxeles dibujados') || t.includes('área=0')) {
-      diagEl.textContent += t + '\n';
-      diagEl.scrollTop = 1e9;
-    }
+    diagEl.textContent += t + '\n';
+    diagEl.scrollTop = 1e9;
   };
 
   const kernel = createKernel(cpu, log);
@@ -166,40 +161,18 @@
   const ADDIU = (rt, rs, imm) => I(0x09, rs, rt, imm);
   const SW = (rt, rs, off) => I(0x2B, rs, rt, off);
 
-  // --- Prueba 1: 2 triángulos + 1 sprite ---
   function loadTest() {
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
     emit(LUI(8, 0x1000));
-    // PMODE en 0x10012000: construimos la dirección con LUI+ORI
-    // (offset 0x12000 no cabe en imm16 con signo)
     emit(
-      LUI(12, 0x1001),
-      ORI(12, 12, 0x2000),   // $t4 = 0x10012000
-      ADDIU(9, 0, 0),
-      SW(9, 12, 0x00),       // PMODE
+      LUI(12, 0x1001), ORI(12, 12, 0x2000), ADDIU(9, 0, 0), SW(9, 12, 0x00),
     );
-    emit(
-      LUI(13, 0x1001),
-      ORI(13, 13, 0x20E0),   // $t5 = 0x100120E0
-      SW(9, 13, 0x00),       // BGCOLOR
-    );
-    emit(
-      LUI(14, 0x1001),
-      ORI(14, 14, 0x2070),   // $t6 = 0x10012070
-      SW(9, 14, 0x00),       // DISPFB1
-    );
-    emit(
-      LUI(15, 0x1001),
-      ORI(15, 15, 0x2080),   // $t7 = 0x10012080
-      SW(9, 15, 0x00),       // DISPLAY1
-    );
-
-    // GIF_DATA en 0x10003060
+    emit(LUI(13, 0x1001), ORI(13, 13, 0x20E0), SW(9, 13, 0x00));
+    emit(LUI(14, 0x1001), ORI(14, 14, 0x2070), SW(9, 14, 0x00));
+    emit(LUI(15, 0x1001), ORI(15, 15, 0x2080), SW(9, 15, 0x00));
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
-
     const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
-    // Triángulo rojo
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
@@ -210,7 +183,6 @@
       LUI(11, 0x0064), ORI(11, 11, 300), SW(11, 10, 0),
       LUI(11, 0x012C), ORI(11, 11, 200), SW(11, 10, 0),
     );
-    // Triángulo verde
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
       LUI(11, 0x1000), SW(11, 10, 0),
@@ -221,7 +193,6 @@
       LUI(11, 0x0064), ORI(11, 11, 600), SW(11, 10, 0),
       LUI(11, 0x012C), ORI(11, 11, 500), SW(11, 10, 0),
     );
-    // Sprite azul
     const sprReg = 2 | (0x55 << 3) | (1 << 15);
     emit(
       ADDIU(11, 0, 1), SW(11, 10, 0),
@@ -232,7 +203,6 @@
       LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
       LUI(11, 0x0096), ORI(11, 11, 150), SW(11, 10, 0),
     );
-    // Suma + Exit
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
       R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
@@ -250,7 +220,6 @@
     log('Programa de prueba: 2 triángulos + 1 sprite. Suma 1..10 en a0 = 55.');
   }
 
-  // --- Prueba 2: textura 8x8 ---
   function loadTestTex() {
     const texBase = 0x00200000;
     for (let y = 0; y < 8; y++) {
@@ -264,29 +233,11 @@
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
     emit(LUI(8, 0x1000));
-    emit(
-      LUI(12, 0x1001),
-      ORI(12, 12, 0x2000),
-      ADDIU(9, 0, 0),
-      SW(9, 12, 0x00),       // PMODE
-    );
-    emit(
-      LUI(13, 0x1001),
-      ORI(13, 13, 0x20E0),
-      SW(9, 13, 0x00),       // BGCOLOR
-    );
-    emit(
-      LUI(14, 0x1001),
-      ORI(14, 14, 0x2070),
-      SW(9, 14, 0x00),       // DISPFB1
-    );
-    emit(
-      LUI(15, 0x1001),
-      ORI(15, 15, 0x2080),
-      SW(9, 15, 0x00),       // DISPLAY1
-    );
+    emit(LUI(12, 0x1001), ORI(12, 12, 0x2000), ADDIU(9, 0, 0), SW(9, 12, 0x00));
+    emit(LUI(13, 0x1001), ORI(13, 13, 0x20E0), SW(9, 13, 0x00));
+    emit(LUI(14, 0x1001), ORI(14, 14, 0x2070), SW(9, 14, 0x00));
+    emit(LUI(15, 0x1001), ORI(15, 15, 0x2080), SW(9, 15, 0x00));
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
-
     const TEX0 = (0x2000 | (1 << 14) | (0 << 20) | (3 << 26) | (3 << 30)) >>> 0;
     emit(
       ADDIU(11, 0, 57), SW(11, 10, 0),
@@ -325,7 +276,6 @@
     log('Programa con textura 8x8 damero rojo/blanco cargado.');
   }
 
-  // --- Prueba 3: DMAC + GIF (CORREGIDA: direcciones base construidas con LUI+ORI) ---
   function loadTestDmac() {
     const pktAddr = 0x00300000;
     let p = pktAddr;
@@ -336,7 +286,7 @@
       writeWord(v);
     };
 
-    // Construcción inicial del paquete (para calcular qwc)
+    // Construcción inicial para calcular qwc
     writeReg(1, 0, false); writeWord(0x10000000);
     writeReg(1, 3, false); writeWord(0x000000FF);
     writeReg(3, 0x555, true);
@@ -349,45 +299,37 @@
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
 
-    // $t0 = 0x10000000 (base HW general)
     emit(LUI(8, 0x1000));
-
-    // GS PMODE en 0x10012000 -> $t4
+    // GS PMODE y BGCOLOR
     emit(
-      LUI(12, 0x1001),
-      ORI(12, 12, 0x2000),   // $t4 = 0x10012000
+      LUI(12, 0x1001), ORI(12, 12, 0x2000),
       ADDIU(9, 0, 0),
-      SW(9, 12, 0x00),       // PMODE = 0
+      SW(9, 12, 0x00),
     );
-    // GS BGCOLOR en 0x100120E0 -> $t5
     emit(
-      LUI(13, 0x1001),
-      ORI(13, 13, 0x20E0),   // $t5 = 0x100120E0
-      SW(9, 13, 0x00),       // BGCOLOR = 0 (negro)
+      LUI(13, 0x1001), ORI(13, 13, 0x20E0),
+      SW(9, 13, 0x00),
     );
-
     // $t6 = 0x1000A000 (base DMAC ch2 GIF)
     emit(
-      LUI(14, 0x1000),
-      ORI(14, 14, 0xA000),   // $t6 = 0x1000A000
+      LUI(14, 0x1000), ORI(14, 14, 0xA000),
     );
     // MADR = 0x300000
     emit(
       LUI(10, 0x0030),
-      SW(10, 14, 0x10),      // MADR (+0x10)
+      SW(10, 14, 0x10),
     );
     // QWC = qwc
     emit(
       ADDIU(10, 0, qwc),
-      SW(10, 14, 0x20),      // QWC (+0x20)
+      SW(10, 14, 0x20),
     );
-    // CHCR = START | DIR_FROMMEM = 0x101
+    // CHCR = 0x101 (START | DIR_FROMMEM)
     emit(
       ADDIU(10, 0, 0x101),
-      SW(10, 14, 0x00),      // CHCR (+0x00) -> dispara
+      SW(10, 14, 0x00),
     );
-
-    // Suma 1..10 + Exit
+    // Suma + Exit
     emit(
       ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
       R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
@@ -396,7 +338,6 @@
     );
 
     cpu.ram.fill(0);
-    // Reconstruir paquete DESPUÉS del fill(0) con p reiniciado
     p = pktAddr;
     writeReg(1, 0, false); writeWord(0x10000000);
     writeReg(1, 3, false); writeWord(0x000000FF);
