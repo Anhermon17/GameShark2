@@ -1,5 +1,4 @@
-// Kernel HLE del EE con DMAC completo (normal + chain), scheduler cooperativo,
-// hardware simulado y hooks a GS/VU.
+// Kernel HLE del EE con DMAC completo, scheduler cooperativo y hardware simulado.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -104,9 +103,7 @@ function createKernel(cpu, log) {
     if (!isChain) {
       const qwc = c.qwc;
       if (qwc === 0) {
-        c.active = false;
-        c.chcr &= ~CHCR.STR;
-        k.dmacStat |= (1 << ch);
+        c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
         return true;
       }
       const madr = c.madr;
@@ -246,10 +243,8 @@ function createKernel(cpu, log) {
     if (!SCHED.current) return;
     const t = k.threads.get(SCHED.current);
     if (!t) return;
-    t.ctx = {
-      pc: cpu.pc, npc: cpu.npc, hi: cpu.hi, lo: cpu.lo,
-      gpr: cpu.gpr.slice(), fpr: cpu.fpr.slice(),
-    };
+    t.ctx = { pc: cpu.pc, npc: cpu.npc, hi: cpu.hi, lo: cpu.lo,
+              gpr: cpu.gpr.slice(), fpr: cpu.fpr.slice() };
   }
   function loadThread(id) {
     const t = k.threads.get(id);
@@ -325,7 +320,7 @@ function createKernel(cpu, log) {
     0x2B: () => ret(0),
     0x2F: () => ret(k.currentThread),
     0x30: () => ret(0), 0x31: () => ret(0),
-    0x32: () => { log('  SleepThread: ignorado (sin scheduler real)'); ret(0); },
+    0x32: () => { log('  SleepThread: ignorado'); ret(0); },
     0x33: () => ret(0), 0x35: () => ret(0),
     0x37: () => ret(0), 0x39: () => ret(0), 0x3B: () => ret(0),
     0x3C: () => {
@@ -365,9 +360,7 @@ function createKernel(cpu, log) {
     0x71: () => { k.imr = cpu.get64(4); },
     0x73: () => { k.vsync++; if (k.onVSync) k.onVSync(k.vsync); },
     0x74: () => {},
-    0x76: () => ret(0),
-    0x77: () => ret(0),
-    0x78: () => ret(0),
+    0x76: () => ret(0), 0x77: () => ret(0), 0x78: () => ret(0),
     0x7B: () => { cpu.halted = true; log('  ExecOSD: terminando'); },
     0x7E: () => ret(0),
     0x7F: () => ret(RAM_SIZE),
