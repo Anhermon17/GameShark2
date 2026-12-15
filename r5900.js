@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con traza de últimos 12 pasos y diagnóstico al salir de RAM.
+// Núcleo del Emotion Engine (MIPS R5900) con traza, carga segura de ELF y log de segmentos PT_LOAD.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v15 Trace + Strict/HLE Toggle';
+const R5900_VERSION = 'R5900 v17 ELF Segments + Trace';
 
 class R5900 {
   constructor() {
@@ -175,16 +175,16 @@ class R5900 {
     switch (op) {
       case 0x00: this.special(ins, pc, rs, rt, rd, sh, a, b); break;
       case 0x01:
-        if (rt === 0x00) { if (a < 0) this.npc = tgt; }                        // BLTZ
-        else if (rt === 0x01) { if (a >= 0) this.npc = tgt; }                  // BGEZ
-        else if (rt === 0x08) { if (a >= simm) this.trap('TGEI', pc, a, simm); } // TGEI
-        else if (rt === 0x09) { if ((a >>> 0) >= (simm >>> 0)) this.trap('TGEIU', pc, a, simm); } // TGEIU
-        else if (rt === 0x0A) { if (a < simm) this.trap('TLTI', pc, a, simm); }  // TLTI
-        else if (rt === 0x0B) { if ((a >>> 0) < (simm >>> 0)) this.trap('TLTIU', pc, a, simm); } // TLTIU
-        else if (rt === 0x0C) { if (a === simm) this.trap('TEQI', pc, a, simm); } // TEQI
-        else if (rt === 0x0E) { if (a !== simm) this.trap('TNEI', pc, a, simm); } // TNEI
-        else if (rt === 0x10) { this.set(31, pc + 8); if (a < 0) this.npc = tgt; }  // BLTZAL
-        else if (rt === 0x11) { this.set(31, pc + 8); if (a >= 0) this.npc = tgt; } // BGEZAL
+        if (rt === 0x00) { if (a < 0) this.npc = tgt; }
+        else if (rt === 0x01) { if (a >= 0) this.npc = tgt; }
+        else if (rt === 0x08) { if (a >= simm) this.trap('TGEI', pc, a, simm); }
+        else if (rt === 0x09) { if ((a >>> 0) >= (simm >>> 0)) this.trap('TGEIU', pc, a, simm); }
+        else if (rt === 0x0A) { if (a < simm) this.trap('TLTI', pc, a, simm); }
+        else if (rt === 0x0B) { if ((a >>> 0) < (simm >>> 0)) this.trap('TLTIU', pc, a, simm); }
+        else if (rt === 0x0C) { if (a === simm) this.trap('TEQI', pc, a, simm); }
+        else if (rt === 0x0E) { if (a !== simm) this.trap('TNEI', pc, a, simm); }
+        else if (rt === 0x10) { this.set(31, pc + 8); if (a < 0) this.npc = tgt; }
+        else if (rt === 0x11) { this.set(31, pc + 8); if (a >= 0) this.npc = tgt; }
         else this.unimplemented(ins, pc);
         break;
       case 0x02: this.npc = jtgt; break;
@@ -470,9 +470,14 @@ function loadELF(cpu, buf) {
     if (dv.getUint32(o, true) !== 1) continue;
     const off = dv.getUint32(o + 4, true), vaddr = dv.getUint32(o + 8, true);
     const filesz = dv.getUint32(o + 16, true), memsz = dv.getUint32(o + 20, true);
+    if (typeof console !== 'undefined') {
+      console.log(`Segmento ${k}: vaddr=0x${hex(vaddr)} filesz=0x${filesz.toString(16)} memsz=0x${memsz.toString(16)}`);
+    }
     const dst = vaddr & 0x1FFFFFFF;
     if (dst + memsz > RAM_SIZE) throw new Error('Segmento fuera de la RAM: 0x' + hex(vaddr));
-    cpu.ram.set(new Uint8Array(buf, off, filesz), dst);
+    const safeCopy = Math.min(filesz, Math.max(0, buf.byteLength - off));
+    if (safeCopy > 0) cpu.ram.set(new Uint8Array(buf, off, safeCopy), dst);
+    if (memsz > safeCopy) cpu.ram.fill(0, dst + safeCopy, dst + memsz);
   }
   cpu.reset(entry);
   return entry;
