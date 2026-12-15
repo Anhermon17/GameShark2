@@ -1,33 +1,31 @@
-// Rasterizer GS mínimo: implementa PRIM, SPRITE, EOP y triangulos con color plano.
-// Referencias: PS2Tek (GS User's Manual), PCSX2 GS.cpp (simplificado).
+// Rasterizer GS con texturas y color interpolado (Gouraud).
 const GS = {
-  // Estado del GS
-  framebuffer: null,          // Uint32Array RGBA (0xAABBGGRR)
-  fbv: 0, fbw: 0, fbh: 0, fbp: 0,      // frame buffer
-  dbv: 0, dbw: 0, dbh: 0, dbp: 0,      // draw buffer
-  dispfb: 0,                           // display buffer
-  scissorX1: 0, scissorY1: 0, scissorX2: 0, scissorY2: 0,
+  framebuffer: null,
+  fbv: 0, fbw: 0, fbh: 0, fbp: 0,
+  dbv: 0, dbw: 0, dbh: 0, dbp: 0,
+  dispfb: 0,
+  scissorX1: 0, scissorY1: 0, scissorX2: 2047, scissorY2: 2047,
   offsetX: 0, offsetY: 0,
-  fba: 0,                              // frame buffer alpha
-  ctx: null,                           // CanvasRenderingContext2D
-  canvas: null,
-  width: 640, height: 448,
-  // Registros de color de "contexto" (los 3 que se usan en las primitivas)
-  rgb: [[0x80,0x80,0x80], [0x80,0x80,0x80], [0x80,0x80,0x80]],
+  ctx: null, canvas: null, width: 640, height: 448,
+  rgb: [[0x80,0x80,0x80],[0x80,0x80,0x80],[0x80,0x80,0x80]],
   curColor: [0x80,0x80,0x80],
+  curUV: [0, 0],
   primType: 0, primCount: 0,
-  queue: [],                           // vértices acumulados
-  vtxCount: 0,
-  frameReady: false,
-  log: null,
+  queue: [], vtxCount: 0,
+  frameReady: false, log: null,
+  pendingReg: 0, pendingRegs: [],
+  tex0: null, tex1: null, tex2: null, clut: null,
+  tex: null,          // Uint16Array con el contenido de la textura actual
+  texW: 0, texH: 0,
+  texPSM: 0, texTBW: 0,
+  alpha: 0, test: 0, fba: 0, fogcol: 0, prmod: 0,
+  iip: 0,             // color interpolado (1) o plano (0)
 
   init(canvas, log) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.width = canvas.width;
-    this.height = canvas.height;
+    this.width = canvas.width; this.height = canvas.height;
     this.framebuffer = new Uint32Array(this.width * this.height);
-    // Color inicial: negro
     this.framebuffer.fill(0xFF000000);
     this.log = log || (() => {});
     this.resetState();
@@ -41,25 +39,31 @@ const GS = {
     this.offsetX = 0; this.offsetY = 0;
     this.primType = 0; this.primCount = 0; this.vtxCount = 0;
     this.queue.length = 0;
-    this.curColor = [0x80, 0x80, 0x80];
+    this.curColor = [0x80,0x80,0x80];
     this.rgb = [[0x80,0x80,0x80],[0x80,0x80,0x80],[0x80,0x80,0x80]];
+    this.curUV = [0, 0];
     this.frameReady = false;
+    this.pendingReg = 0; this.pendingRegs.length = 0;
+    this.tex0 = null; this.tex1 = null; this.tex2 = null; this.clut = null;
+    this.tex = null; this.texW = 0; this.texH = 0;
+    this.texPSM = 0; this.texTBW = 0;
+    this.alpha = 0; this.test = 0; this.fba = 0; this.fogcol = 0; this.prmod = 0;
+    this.iip = 0;
   },
 
-  // Registros privilegiados (acceso desde 0x12000000+)
   writePriv(off, v) {
     switch (off) {
-      case 0x00: this.pmode = v; break;                             // PMODE
+      case 0x00: this.pmode = v; break;
       case 0x10: this.smode1 = v; break;
       case 0x20: this.smode2 = v; break;
       case 0x30: this.srfsm = v; break;
       case 0x40: this.csr = v; break;
-      case 0x60: this.siglbl = v; break;                            // SIGLBLID
-      case 0x70: this.dispfb1 = v; this.dispfb = v & 0x1F; break;   // DISPFB1
-      case 0x80: this.display1 = v; break;                          // DISPLAY1
-      case 0x90: this.dispfb2 = v; break;                           // DISPFB2
+      case 0x60: this.siglbl = v; break;
+      case 0x70: this.dispfb1 = v; this.dispfb = v & 0x1F; break;
+      case 0x80: this.display1 = v; break;
+      case 0x90: this.dispfb2 = v; break;
       case 0xA0: this.display2 = v; break;
-      case 0xE0: this.bgcolor = v; break;                           // BGCOLOR
+      case 0xE0: this.bgcolor = v; break;
       case 0x100: this.imr = v; break;
       case 0x110: this.busdir = v; break;
     }
@@ -73,118 +77,184 @@ const GS = {
     }
   },
 
-  // Registros de la cola de comandos (GIF)
   writeGif(off, v) {
     switch (off) {
-      case 0x00: // GIF_STAT (read-only)
-        break;
       case 0x10: this.gifTag0 = v; break;
       case 0x20: this.gifTag1 = v; break;
       case 0x30: this.gifCnt = v; break;
       case 0x40: this.gifP3Cnt = v; break;
       case 0x50: this.gifP3Tag = v; break;
-      case 0x60: { // GIF_DATA: procesamos un registro de datos
-        this.processGifData(v);
-        break;
-      }
-      case 0x70: break;
+      case 0x60: this.processGifData(v); break;
     }
   },
 
-  // La cola de datos del GIF es un stream de palabras que forman paquetes.
-  // Aquí hacemos una simplificación: cada palabra es un "REG" o "DATA" según
-  // el nibble bajo (formato A+D de PS2).
   processGifData(v) {
-    // En el formato real, la palabra REG se identifica por NREG en bits 0-2.
-    // Los juegos reales emiten paquetes A+D, A+L, etc. Implementamos el caso A+D
-    // (el más común en homebrew): bits 0-2 = NREG, bits 3-14 = REGS, bit 15 = EOP.
     const nreg = v & 7;
     if (nreg > 0) {
-      // Es una palabra REG: extraemos los NREG registros
       const regs = (v >>> 3) & 0xFFF;
       const eop = (v >>> 15) & 1;
       for (let i = 0; i < nreg; i++) {
         const reg = (regs >>> (i * 4)) & 0xF;
-        this.currentReg = reg;
-        this.pendingRegs = (this.pendingRegs || []).concat(reg);
+        this.pendingRegs.push(reg);
       }
+      this.pendingReg = this.pendingRegs[this.pendingRegs.length - 1] || 0;
       if (eop) {
-        // Procesamos el paquete: los datos venían antes
-        this.flushPacket();
+        // Cuando llega EOP, aplicamos los DATA pendientes (que pueden ser n-loop)
+        // En nuestro GS simplificado: el DATA se aplica al último REG pendiente.
+        // Para n-loop (varios DATA por REG) se procesa en processGifReg con estado.
+        this.pendingRegs.length = 0;
       }
     } else {
-      // Es DATA
-      this.processGifReg(this.currentReg, v);
+      this.processGifReg(this.pendingReg, v);
     }
   },
 
   processGifReg(reg, v) {
     switch (reg) {
-      case 0x00: this.rgb[0] = [(v >> 0) & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF]; break; // PRIM
-      case 0x01: this.rgb[1] = [(v >> 0) & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF]; break; // PRIM
-      case 0x02: this.rgb[2] = [(v >> 0) & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF]; break; // PRIM
-      case 0x03: this.curColor = [(v >> 0) & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF]; break; // COLOR
-      case 0x04: break; // FOG
-      case 0x05: { // XYZ2 (16-bit packed)
-        const x = (v >> 0) & 0xFFFF;
-        const y = (v >> 16) & 0xFFFF;
-        this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4);
+      case 0x00: this.rgb[0] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
+      case 0x01: this.rgb[1] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
+      case 0x02: this.rgb[2] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
+      case 0x03: this.curColor = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
+      case 0x04: this.fogcol = v; break;
+      case 0x05: {
+        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
+        this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
         break;
       }
-      case 0x06: { // XYZ3 (32-bit)
-        const x = v & 0xFFFF;
-        const y = (v >>> 16) & 0xFFFF;
-        this.pushVertex(x << 4, y << 4);
+      case 0x06: {
+        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
+        this.pushVertex(x << 4, y << 4, this.curUV[0], this.curUV[1]);
         break;
       }
-      case 0x07: { // TEX0
+      case 0x07: {
         const tbp = v & 0x3FFF;
         const tbw = (v >>> 14) & 0x3F;
         const psm = (v >>> 20) & 0x3F;
-        this.tex0 = { tbp, tbw, psm };
+        const tw = (v >>> 26) & 0xF;
+        const th = (v >>> 30) & 0xF;
+        this.tex0 = { tbp, tbw, psm, tw: 1 << tw, th: 1 << th };
+        this.texW = 1 << tw; this.texH = 1 << th;
+        this.texPSM = psm; this.texTBW = tbw;
+        this.uploadTexture();
         break;
       }
-      case 0x08: break; // TEX1
-      case 0x09: break; // TEX2
-      case 0x0A: break; // TEXCLUT
-      case 0x0B: break; // XYOFFSET
-      case 0x0C: break; // PRMOD
-      case 0x0D: { // SCISSOR
+      case 0x08: this.tex1 = v; break;
+      case 0x09: this.tex2 = v; break;
+      case 0x0A: this.clut = v; break;
+      case 0x0B: break;
+      case 0x0C: this.prmod = v; break;
+      case 0x0D: {
         this.scissorX1 = (v & 0x7FF) << 4;
         this.scissorY1 = ((v >>> 16) & 0x7FF) << 4;
         break;
       }
-      case 0x0E: { // SCISSOR2
+      case 0x0E: {
         this.scissorX2 = (v & 0x7FF) << 4;
         this.scissorY2 = ((v >>> 16) & 0x7FF) << 4;
         break;
       }
-      case 0x0F: break; // ALPHA
-      case 0x10: break; // TEST
-      case 0x11: break; // FBA
-      case 0x12: break; // FRAME (FBW)
-      case 0x13: this.fbv = v; break; // FRAME1 (FBV)
-      case 0x14: { // FRAME2
+      case 0x0F: this.alpha = v; break;
+      case 0x10: this.test = v; break;
+      case 0x11: this.fba = v; break;
+      case 0x12: {
+        // FRAME: FBW en bits 16..21, FBP en bits 0..8
+        this.fbw = ((v >>> 16) & 0x3F) * 64;
+        this.fbp = v & 0x1FF;
+        break;
+      }
+      case 0x13: this.fbv = v; break;
+      case 0x14: {
+        // FRAME2: FBW en bits 0..5, FBH en bits 6..15
         this.fbw = (v & 0x3F) * 64;
+        this.fbh = ((v >>> 6) & 0x3FF) * 2;
         this.fbp = (v >>> 16) & 0x1FFF;
         break;
       }
-      case 0x15: this.drawRect(); break;  // EOP / REND
-      case 0x18: break; // MASK
+      case 0x15: this.flushPacket(); break;
+      case 0x16: { // UV
+        const u = v & 0x3FFF, vv = (v >>> 16) & 0x3FFF;
+        this.curUV = [u / 16, vv / 16];
+        break;
+      }
       default: break;
     }
   },
 
-  pushVertex(x, y) {
-    this.queue.push({ x, y, color: this.curColor.slice() });
+  // Carga la textura desde RAM (cpu.ram) al buffer interno
+  uploadTexture() {
+    if (!this.tex0 || !this.texW || !this.texH) return;
+    if (typeof cpu === 'undefined') return;
+    const { tbp, tw, th, psm, tbw } = this.tex0;
+    // TBP está en bloques de 256 bytes (word = tbp * 64)
+    const base = (tbp & 0x3FFF) * 256;
+    // Reservamos el buffer
+    if (!this.tex || this.tex.length !== tw * th) {
+      this.tex = new Uint16Array(tw * th);
+    }
+    // PSM: 0=PSMCT32, 1=PSMCT24, 2=PSMCT16, 0x13=PSMT8, 0x14=PSMT4
+    // Simplificado: asumimos textura lineal, no swizzle.
+    const W = tw, H = th;
+    const ram = cpu.ram;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        let rgba = 0xFFFFFFFF;
+        if (psm === 0) { // 32-bit RGBA
+          const off = base + ((y * tbw + x) * 4);
+          if (off + 4 > ram.length) continue;
+          const r = ram[off], g = ram[off + 1], b = ram[off + 2], a = ram[off + 3];
+          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+        } else if (psm === 2) { // 16-bit RGBA5551
+          const off = base + ((y * tbw + x) * 2);
+          if (off + 2 > ram.length) continue;
+          const v = ram[off] | (ram[off + 1] << 8);
+          const r = (v & 0x1F) << 3, g = ((v >>> 5) & 0x1F) << 3, b = ((v >>> 10) & 0x1F) << 3;
+          const a = (v >>> 15) ? 0xFF : 0;
+          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+        } else if (psm === 0x13) { // 8-bit paletted
+          const off = base + (y * tbw + x);
+          if (off >= ram.length) continue;
+          const idx = ram[off];
+          // CLUT: simplificamos leyendo 256 entradas de 4 bytes a partir de clut*256
+          const clutBase = ((this.clut || 0) & 0x3FFF) * 64;
+          const cOff = clutBase + idx * 4;
+          if (cOff + 4 > ram.length) continue;
+          const r = ram[cOff], g = ram[cOff + 1], b = ram[cOff + 2], a = ram[cOff + 3];
+          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+        } else if (psm === 0x14) { // 4-bit paletted
+          const off = base + ((y * tbw + x) >> 1);
+          if (off >= ram.length) continue;
+          const byte = ram[off];
+          const idx = (x & 1) ? (byte >>> 4) : (byte & 0xF);
+          const clutBase = ((this.clut || 0) & 0x3FFF) * 64;
+          const cOff = clutBase + idx * 4;
+          if (cOff + 4 > ram.length) continue;
+          const r = ram[cOff], g = ram[cOff + 1], b = ram[cOff + 2], a = ram[cOff + 3];
+          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+        }
+        this.tex[y * W + x] = rgba & 0xFFFF; // guardamos solo 16 bits (RGB565)
+      }
+    }
+    this.texReady = true;
+  },
+
+  // Muestreo nearest (sin filtrado) de la textura
+  sampleTex(u, v) {
+    if (!this.tex || !this.texW || !this.texH) return 0xFFFFFFFF;
+    const W = this.texW, H = this.texH;
+    const x = ((Math.floor(u) % W) + W) % W;
+    const y = ((Math.floor(v) % H) + H) % H;
+    const rgba16 = this.tex[y * W + x];
+    const r = (rgba16 & 0x1F) << 3, g = ((rgba16 >>> 5) & 0x1F) << 3, b = ((rgba16 >>> 10) & 0x1F) << 3;
+    return ((0xFF << 24) | (b << 16) | (g << 8) | r) >>> 0;
+  },
+
+  pushVertex(x, y, u, v) {
+    this.queue.push({ x, y, u, v, color: this.curColor.slice() });
     this.vtxCount++;
-    // Convertimos según el primType:
-    // 0=Sprite, 1=Sprite2, 2=Tri, 3=TriStrip, 4=TriFan, 5=Line, 6=LineStrip
     if (this.primType === 2 && this.queue.length >= 3) {
       const [a, b, c] = this.queue.splice(0, 3);
       this.drawTriangle(a, b, c);
     } else if (this.primType === 3 && this.queue.length >= 3) {
-      // TriStrip: añade un triángulo y deja el último par
       const [a, b, c] = this.queue.splice(0, 3);
       this.drawTriangle(a, b, c);
       this.queue.unshift(b, c);
@@ -193,31 +263,22 @@ const GS = {
       this.drawTriangle(a, b, c);
       this.queue.unshift(a, c);
     } else if (this.primType === 0 && this.queue.length >= 2) {
-      // Sprite: 2 vértices (top-left y bottom-right)
       const [a, b] = this.queue.splice(0, 2);
       this.drawSprite(a, b);
     }
   },
 
   drawTriangle(a, b, c) {
-    // Color plano: usamos el color del primer vértice (simplificación).
-    const col = a.color;
-    this.fillTriangle(a, b, c, col);
+    this.fillTriangle(a, b, c);
     this.frameReady = true;
   },
 
   drawSprite(a, b) {
-    const col = a.color;
-    const x1 = a.x, y1 = a.y, x2 = b.x, y2 = b.y;
+    const x1 = a.x >>> 4, y1 = a.y >>> 4, x2 = b.x >>> 4, y2 = b.y >>> 4;
     const [xs, xe] = x1 < x2 ? [x1, x2] : [x2, x1];
     const [ys, ye] = y1 < y2 ? [y1, y2] : [y2, y1];
-    this.fillRect(xs, ys, xe - xs, ye - ys, col);
+    this.fillSprite(xs, ys, xe - xs, ye - ys, a, b);
     this.frameReady = true;
-  },
-
-  drawRect() {
-    // EOP: flush
-    this.flushPacket();
   },
 
   flushPacket() {
@@ -225,7 +286,7 @@ const GS = {
     this.vtxCount = 0;
   },
 
-  fillTriangle(a, b, c, col) {
+  fillTriangle(a, b, c) {
     const x1 = a.x >>> 4, y1 = a.y >>> 4;
     const x2 = b.x >>> 4, y2 = b.y >>> 4;
     const x3 = c.x >>> 4, y3 = c.y >>> 4;
@@ -234,36 +295,62 @@ const GS = {
     const maxX = Math.min(W - 1, Math.max(x1, x2, x3) | 0);
     const minY = Math.max(0, Math.min(y1, y2, y3) | 0);
     const maxY = Math.min(H - 1, Math.max(y1, y2, y3) | 0);
-    const r = col[0], g = col[1], bl = col[2];
-    const rgba = (0xFF << 24) | (bl << 16) | (g << 8) | r;
     const area = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1);
     if (area === 0) return;
     const sign = area > 0 ? 1 : -1;
+    const useTex = !!(this.tex0 && this.texReady);
+    const useGouraud = this.iip === 1;
+    const colA = a.color, colB = b.color, colC = c.color;
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const w0 = ((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)) * sign;
         const w1 = ((x3 - x2) * (y - y2) - (y3 - y2) * (x - x2)) * sign;
         const w2 = ((x1 - x3) * (y - y3) - (y1 - y3) * (x - x3)) * sign;
         if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
-          fb[y * W + x] = rgba;
+          const sum = w0 + w1 + w2;
+          const l0 = w1 / sum, l1 = w2 / sum, l2 = w0 / sum;
+          let r, g, bl;
+          if (useTex) {
+            const u = a.u * l0 + b.u * l1 + c.u * l2;
+            const v = a.v * l0 + b.v * l1 + c.v * l2;
+            const tx = this.sampleTex(u, v);
+            r = tx & 0xFF; g = (tx >>> 8) & 0xFF; bl = (tx >>> 16) & 0xFF;
+          } else if (useGouraud) {
+            r = (colA[0] * l0 + colB[0] * l1 + colC[0] * l2) | 0;
+            g = (colA[1] * l0 + colB[1] * l1 + colC[1] * l2) | 0;
+            bl = (colA[2] * l0 + colB[2] * l1 + colC[2] * l2) | 0;
+          } else {
+            r = colA[0]; g = colA[1]; bl = colA[2];
+          }
+          fb[y * W + x] = (0xFF << 24) | (bl << 16) | (g << 8) | r;
         }
       }
     }
   },
 
-  fillRect(x, y, w, h, col) {
+  fillSprite(x, y, w, h, a, b) {
     const fb = this.framebuffer, W = this.width, H = this.height;
     const xs = Math.max(0, x | 0), ys = Math.max(0, y | 0);
     const xe = Math.min(W, (x + w) | 0), ye = Math.min(H, (y + h) | 0);
-    const r = col[0], g = col[1], bl = col[2];
-    const rgba = (0xFF << 24) | (bl << 16) | (g << 8) | r;
+    const useTex = !!(this.tex0 && this.texReady);
+    const col = a.color;
     for (let yy = ys; yy < ye; yy++) {
       const row = yy * W;
-      for (let xx = xs; xx < xe; xx++) fb[row + xx] = rgba;
+      for (let xx = xs; xx < xe; xx++) {
+        let r, g, bl;
+        if (useTex) {
+          const u = a.u + (b.u - a.u) * (xx - xs) / Math.max(1, xe - xs);
+          const v = a.v + (b.v - a.v) * (yy - ys) / Math.max(1, ye - ys);
+          const tx = this.sampleTex(u, v);
+          r = tx & 0xFF; g = (tx >>> 8) & 0xFF; bl = (tx >>> 16) & 0xFF;
+        } else {
+          r = col[0]; g = col[1]; bl = col[2];
+        }
+        fb[row + xx] = (0xFF << 24) | (bl << 16) | (g << 8) | r;
+      }
     }
   },
 
-  // Vuelca el framebuffer al canvas
   present() {
     if (!this.ctx) return;
     const img = this.ctx.createImageData(this.width, this.height);
