@@ -1,5 +1,5 @@
 // Rasterizer GS con texturas y color interpolado (Gouraud).
-// Fix: processGifReg PRIM extrae primType/iip/tme; fillTriangle/fillSprite respetan tme.
+// Logs de diagnóstico visibles vía this.log() para depurar en móvil.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -20,6 +20,7 @@ const GS = {
   texPSM: 0, texTBW: 0,
   alpha: 0, test: 0, fba: 0, fogcol: 0, prmod: 0,
   iip: 0, tme: 0,
+  verbose: true,   // activa logs de diagnóstico
 
   init(canvas, log) {
     this.canvas = canvas;
@@ -89,6 +90,11 @@ const GS = {
   },
 
   processGifData(v) {
+    if (this.verbose && this.log) {
+      this.log('GS_DATA 0x' + (v>>>0).toString(16).padStart(8,'0') +
+               ' nreg=' + (v & 7) + ' pendingReg=' + this.pendingReg +
+               ' primType=' + this.primType + ' q=' + this.queue.length);
+    }
     const nreg = v & 7;
     if (nreg > 0) {
       const regs = (v >>> 3) & 0xFFF;
@@ -109,12 +115,11 @@ const GS = {
   processGifReg(reg, v) {
     switch (reg) {
       case 0x00: {
-        // PRIM: color 0 + primType (bits 27-29), iip (bit 30), tme (bit 31)
         this.rgb[0] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
         this.primType = (v >>> 27) & 7;
         this.iip = (v >>> 30) & 1;
         this.tme = (v >>> 31) & 1;
-        this.queue.length = 0;   // nueva primitiva: limpiamos cola residual
+        this.queue.length = 0;
         this.vtxCount = 0;
         break;
       }
@@ -229,7 +234,6 @@ const GS = {
           const r = ram[cOff], g = ram[cOff + 1], b = ram[cOff + 2], a = ram[cOff + 3];
           rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
         }
-        // Guardamos RGB565 en 16 bits
         const rr = (rgba & 0xFF) >> 3;
         const gg = ((rgba >>> 8) & 0xFF) >> 3;
         const bb = ((rgba >>> 16) & 0xFF) >> 3;
@@ -237,6 +241,7 @@ const GS = {
       }
     }
     this.texReady = true;
+    if (this.verbose && this.log) this.log('uploadTexture: ' + W + 'x' + H + ' psm=' + psm);
   },
 
   sampleTex(u, v) {
@@ -291,17 +296,22 @@ const GS = {
     const x1 = a.x >>> 4, y1 = a.y >>> 4;
     const x2 = b.x >>> 4, y2 = b.y >>> 4;
     const x3 = c.x >>> 4, y3 = c.y >>> 4;
+    const useTex = this.tme && this.tex0 && this.texReady;
+    const useGouraud = this.iip === 1;
+    if (this.verbose && this.log) {
+      this.log('fillTri (' + x1 + ',' + y1 + ') (' + x2 + ',' + y2 + ') (' + x3 + ',' + y3 +
+               ') color=' + JSON.stringify(a.color) + ' tex=' + useTex + ' gouraud=' + useGouraud);
+    }
     const fb = this.framebuffer, W = this.width, H = this.height;
     const minX = Math.max(0, Math.min(x1, x2, x3) | 0);
     const maxX = Math.min(W - 1, Math.max(x1, x2, x3) | 0);
     const minY = Math.max(0, Math.min(y1, y2, y3) | 0);
     const maxY = Math.min(H - 1, Math.max(y1, y2, y3) | 0);
     const area = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1);
-    if (area === 0) return;
+    if (area === 0) { if (this.log) this.log('  área=0, no se dibuja'); return; }
     const sign = area > 0 ? 1 : -1;
-    const useTex = this.tme && this.tex0 && this.texReady;
-    const useGouraud = this.iip === 1;
     const colA = a.color, colB = b.color, colC = c.color;
+    let drawn = 0;
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const w0 = ((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)) * sign;
@@ -324,9 +334,11 @@ const GS = {
             r = colA[0]; g = colA[1]; bl = colA[2];
           }
           fb[y * W + x] = (0xFF << 24) | (bl << 16) | (g << 8) | r;
+          drawn++;
         }
       }
     }
+    if (this.verbose && this.log) this.log('  píxeles dibujados: ' + drawn);
   },
 
   fillSprite(x, y, w, h, a, b) {
@@ -354,9 +366,24 @@ const GS = {
 
   present() {
     if (!this.ctx) return;
+    const fb = this.framebuffer;
+    if (this.verbose && this.log) {
+      // Buscamos un píxel no negro como prueba
+      let found = null;
+      for (let y = 0; y < this.height && !found; y++) {
+        for (let x = 0; x < this.width; x++) {
+          const v = fb[y * this.width + x];
+          if (v !== 0xFF000000) { found = { x, y, v }; break; }
+        }
+      }
+      if (found) {
+        this.log('present() pixel no negro en (' + found.x + ',' + found.y + ') = 0x' + found.v.toString(16));
+      } else {
+        this.log('present() framebuffer TODO NEGRO');
+      }
+    }
     const img = this.ctx.createImageData(this.width, this.height);
     const d = img.data;
-    const fb = this.framebuffer;
     for (let i = 0, j = 0; i < fb.length; i++, j += 4) {
       const v = fb[i];
       d[j + 0] = v & 0xFF;
