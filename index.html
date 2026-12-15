@@ -3,37 +3,68 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 desde cero</title>
+<title>Emulador de PS2 desde cero — Hito 5</title>
 <style>
-  :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
+  :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; --warn:#ffb86c; --err:#ff6b6b; color-scheme: dark; }
   * { box-sizing: border-box; }
-  body { margin:0; padding:24px 20px 48px; background:var(--bg); color:var(--text); font:16px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  h1 { font-size: clamp(1.7rem, 5vw, 2.5rem); font-weight: 300; letter-spacing: -0.02em; margin: 0 0 8px; }
-  p { color: var(--muted); margin: 0 0 18px; max-width: 60ch; }
-  .row { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
-  .btn { min-height:44px; padding:0 16px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; }
+  body { margin:0; padding:20px 16px 48px; background:var(--bg); color:var(--text); font:15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: clamp(1.4rem, 4vw, 2rem); font-weight: 300; margin: 0 0 4px; }
+  h2 { font-size: 1rem; font-weight: 600; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  p { color: var(--muted); margin: 0 0 16px; max-width: 70ch; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; align-items:center; }
+  .btn { min-height:40px; padding:0 14px; border-radius:9px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#0a1024; }
-  .btn:focus-within, .btn:focus-visible { outline:3px solid #fff; outline-offset:2px; }
-  pre { margin:0 0 16px; padding:14px; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow-x:auto; font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
-  #out { min-height:120px; max-height:300px; overflow:auto; white-space:pre-wrap; }
+  .btn:hover { border-color: var(--accent); }
+  .btn:disabled { opacity:0.5; cursor:not-allowed; }
+  .btn:focus-visible { outline:3px solid #fff; outline-offset:2px; }
+  pre { margin:0 0 12px; padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:9px; overflow:auto; font:12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
+  #out { min-height:100px; max-height:260px; white-space:pre-wrap; }
+  #regs { max-height:220px; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  #canvas { width:100%; max-width:480px; height:270px; background:#000; border:1px solid var(--line); border-radius:6px; display:block; }
+  .stat { display:flex; justify-content:space-between; padding:2px 0; border-bottom:1px dashed var(--line); font-family: ui-monospace, monospace; font-size:12px; }
+  .stat span:last-child { color: var(--accent); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 4: CPU R5900, cargador de ELF y kernel HLE por software (sin BIOS). Ejecuta homebrew y programas de prueba.</p>
+  <p>Hito 5: CPU R5900 completa, kernel HLE con hardware simulado (DMAC, VIF, GIF, GS, SIF, timers, INTC), cargador de ELF y de BIOS.</p>
 
   <div class="row">
     <button class="btn primary" id="test" type="button">Programa de prueba</button>
     <label class="btn">Cargar ELF<input id="elf" type="file" hidden></label>
+    <label class="btn">Cargar BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
     <button class="btn" id="run" type="button">Ejecutar</button>
     <button class="btn" id="reset" type="button">Reiniciar</button>
   </div>
 
-  <pre id="regs"></pre>
-  <pre id="out"></pre>
+  <div class="grid">
+    <div>
+      <h2>Estado de la CPU</h2>
+      <pre id="regs"></pre>
+      <h2>Consola</h2>
+      <pre id="out"></pre>
+    </div>
+    <div>
+      <h2>Salida GS</h2>
+      <canvas id="canvas" width="640" height="480"></canvas>
+      <div style="margin-top:12px">
+        <div class="stat"><span>VSync</span><span id="s-vsync">0</span></div>
+        <div class="stat"><span>GS PMODE</span><span id="s-pmode">0x0</span></div>
+        <div class="stat"><span>GS CSR</span><span id="s-csr">0x0</span></div>
+        <div class="stat"><span>GS IMR</span><span id="s-imr">0x0</span></div>
+        <div class="stat"><span>DMAC STAT</span><span id="s-dmac">0x0</span></div>
+        <div class="stat"><span>INTC MASK</span><span id="s-intc">0x0</span></div>
+        <div class="stat"><span>SIF MSCOM</span><span id="s-sif">0x0</span></div>
+        <div class="stat"><span>Hilos vivos</span><span id="s-thr">0</span></div>
+        <div class="stat"><span>Semáforos</span><span id="s-sem">0</span></div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="r5900.js"></script>
@@ -43,33 +74,44 @@
   const $ = (id) => document.getElementById(id);
   const log = (t) => { $('out').textContent += t + '\n'; $('out').scrollTop = 1e9; };
   const kernel = createKernel(cpu, log);
-  cpu.syscall = kernel.handler;                   // <-- el kernel real, ya no el de prueba
+  cpu.syscall = kernel.handler;
   let reload = null;
 
   function show() {
     let s = 'pc ' + hex(cpu.pc) + '   hi ' + hex(cpu.hi) + '   lo ' + hex(cpu.lo) + '   pasos ' + cpu.steps + (cpu.halted ? '   [detenido]' : '') + '\n';
     for (let i = 0; i < 32; i++) s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
     $('regs').textContent = s;
+    // Panel de hardware
+    const st = kernel.state();
+    $('s-vsync').textContent = st.vsync;
+    $('s-pmode').textContent = '0x' + st.gsPmode.toString(16);
+    $('s-csr').textContent = '0x' + st.gsCsr.toString(16);
+    $('s-imr').textContent = '0x' + st.gsImr.toString(16);
+    $('s-dmac').textContent = '0x' + st.dmacStat.toString(16);
+    $('s-intc').textContent = '0x' + st.intrMask.toString(16);
+    $('s-sif').textContent = '0x' + st.sifMscom.toString(16);
+    $('s-thr').textContent = st.threads.size;
+    $('s-sem').textContent = st.semas.size;
   }
 
   function guard(fn) {
-    try { if (cpu.halted) log('El programa ya terminó. Pulsa Reiniciar.'); else fn(); }
+    try { if (cpu.halted) { log('El programa ya terminó. Pulsa Reiniciar.'); return; } fn(); }
     catch (e) { log('ERROR: ' + e.message); cpu.halted = true; }
     show();
   }
 
-  // Mini ensamblador para el programa de prueba: suma 1..10 con un bucle y una ranura de retardo.
   const R = (rs, rt, rd, sh, fn) => ((rs << 21) | (rt << 16) | (rd << 11) | (sh << 6) | fn) >>> 0;
   const I = (op, rs, rt, imm) => ((op << 26) | (rs << 21) | (rt << 16) | (imm & 0xFFFF)) >>> 0;
+
   function loadTest() {
     const prog = [
-      I(9, 0, 8, 0),        // addiu $t0, $zero, 0     suma
-      I(9, 0, 9, 1),        // addiu $t1, $zero, 1     i
-      I(9, 0, 10, 11),      // addiu $t2, $zero, 11    límite
+      I(9, 0, 8, 0),        // addiu $t0, $zero, 0
+      I(9, 0, 9, 1),        // addiu $t1, $zero, 1
+      I(9, 0, 10, 11),      // addiu $t2, $zero, 11
       R(8, 9, 8, 0, 0x21),  // loop: addu $t0, $t0, $t1
       I(9, 9, 9, 1),        // addiu $t1, $t1, 1
       I(5, 9, 10, -4),      // bne $t1, $t2, loop
-      0,                    // nop (ranura de retardo)
+      0,                    // nop
       R(8, 0, 4, 0, 0x21),  // addu $a0, $t0, $zero
       I(9, 0, 3, 0x04),     // addiu $v1, $zero, 0x04 (Exit)
       R(0, 0, 0, 0, 0x0C),  // syscall
@@ -78,7 +120,7 @@
     prog.forEach((w, k) => cpu.dv.setUint32(0x00100000 + k * 4, w, true));
     cpu.reset(0x00100000);
     kernel.reset();
-    log('Programa de prueba cargado en 0x00100000. Suma esperada en a0: 55. Debe terminar con syscall Exit (0x04).');
+    log('Programa de prueba cargado. Suma esperada en a0: 55. Termina con Exit (0x04).');
   }
 
   $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
@@ -99,6 +141,14 @@
     $('out').textContent = '';
     try { const entry = loadELF(cpu, buf); kernel.reset(); log(f.name + ' cargado. Entrada: 0x' + hex(entry)); }
     catch (err) { log('ERROR: ' + err.message); cpu.halted = true; }
+    show();
+    e.target.value = '';
+  };
+  $('bios').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const buf = await f.arrayBuffer();
+    try { loadBIOS(cpu, buf); log('BIOS cargada (' + buf.byteLength + ' bytes).'); }
+    catch (err) { log('ERROR BIOS: ' + err.message); }
     show();
     e.target.value = '';
   };
