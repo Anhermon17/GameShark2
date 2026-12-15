@@ -82,9 +82,9 @@
   <pre id="out"></pre>
 </div>
 
-<script src="r5900.js?v=31"></script>
-<script src="hardware.js?v=31"></script>
-<script src="kernel.js?v=31"></script>
+<script src="r5900.js?v=32"></script>
+<script src="hardware.js?v=32"></script>
+<script src="kernel.js?v=32"></script>
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -152,6 +152,12 @@
     updatePadHud();
   }
 
+  function peekInsAtPc() {
+    const p = cpu.phys(cpu.pc);
+    if (p + 4 > RAM_SIZE) return 'FUERA_DE_RAM';
+    return '0x' + hex(cpu.dv.getUint32(p, true));
+  }
+
   function guard(fn) {
     try { if (cpu.halted) log('El programa ya terminó. Pulsa Reiniciar.'); else fn(); }
     catch (e) { stopLoop(); log('ERROR: ' + e.message); cpu.halted = true; }
@@ -163,6 +169,7 @@
 
   function loadTest() {
     stopLoop();
+    cpu.stopOnZeroJump = false;
     cpu.ram.fill(0);
     hw.reset();
     kernel.reset();
@@ -217,13 +224,14 @@
     const MAX_BATCH = 20000000;
     const n0 = cpu.steps;
     cpu.run(MAX_BATCH);
+    const insNow = peekInsAtPc();
     if (cpu.halted) {
-      log('Detenido tras ' + (cpu.steps - n0) + ' pasos.' + (cpu.haltReason ? ' (' + cpu.haltReason + ')' : ''));
+      log('Detenido tras ' + (cpu.steps - n0) + ' pasos en PC 0x' + hex(cpu.pc) + ' (INS=' + insNow + ').' + (cpu.haltReason ? ' (' + cpu.haltReason + ')' : ''));
       if (typeof cpu.dumpPayloadSummary === 'function') log(cpu.dumpPayloadSummary());
       if (typeof cpu.dumpJumps === 'function') log(cpu.dumpJumps());
       if (typeof cpu.dumpTrace === 'function') log(cpu.dumpTrace());
     } else {
-      log('Límite de ' + MAX_BATCH.toLocaleString() + ' pasos alcanzado en PC 0x' + hex(cpu.pc));
+      log('Límite de ' + MAX_BATCH.toLocaleString() + ' pasos alcanzado en PC 0x' + hex(cpu.pc) + ' (INS=' + insNow + ')');
       if (typeof cpu.dumpPayloadSummary === 'function') log(cpu.dumpPayloadSummary());
       if (typeof cpu.dumpJumps === 'function') log(cpu.dumpJumps());
       if (typeof cpu.dumpTrace === 'function') log(cpu.dumpTrace());
@@ -248,11 +256,18 @@
     const f = e.target.files[0]; if (!f) return;
     stopLoop();
     const buf = await f.arrayBuffer();
-    reload = () => { hw.reset(); kernel.reset(); loadELF(cpu, buf, log); };
+    reload = () => {
+      hw.reset();
+      kernel.reset();
+      loadELF(cpu, buf, log);
+      cpu.stopOnZeroJump = false;
+    };
     $('out').textContent = '';
     try {
-      hw.reset(); kernel.reset();
+      hw.reset();
+      kernel.reset();
       const entry = loadELF(cpu, buf, log);
+      cpu.stopOnZeroJump = false;
       log(f.name + ' cargado. Entrada: 0x' + hex(entry));
     } catch (err) { log('ERROR: ' + err.message); }
     show();
