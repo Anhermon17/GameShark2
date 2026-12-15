@@ -28,10 +28,16 @@ function createKernel(cpu, log) {
       return;
     }
     const words = [];
+    let nonZero = 0;
     for (let i = 0; i < 8; i++) {
-      words.push('0x' + hex(cp.dv.getUint32(basePhys + i * 4, true)));
+      const w = cp.dv.getUint32(basePhys + i * 4, true) >>> 0;
+      if (w !== 0) nonZero++;
+      words.push('0x' + hex(w));
     }
     log('[ExecPS2 code @0x' + hex(entry) + ']: ' + words.join(' '));
+    if (nonZero === 0) {
+      log('[AVISO ExecPS2] El destino 0x' + hex(entry) + ' contiene solo ceros; el ELF puede requerir descompresión o un segmento adicional.');
+    }
   }
 
   function handler(cp) {
