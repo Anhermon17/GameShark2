@@ -1,6 +1,4 @@
 // Núcleo del Emotion Engine (MIPS R5900), escrito desde cero.
-// Hito 5: instrucciones enteras completas, FPU (COP1) básica, COP0 mínimo,
-// buffer de hardware separado, BIOS ROM, cargador de ELF y de BIOS.
 const RAM_SIZE = 32 * 1024 * 1024;
 const BIOS_SIZE = 4 * 1024 * 1024;
 const HW_SIZE = 0x1000000;
@@ -128,6 +126,7 @@ class R5900 {
       case 0x0F: this.set(rt, imm << 16); break;
       case 0x10: this.cop0Op(ins, pc, rs, rt, rd, sh); break;
       case 0x11: this.cop1Op(ins, pc, rs, rt, rd, sh); break;
+      case 0x12: this.cop2Op(ins, pc, rs, rt, rd, sh); break;
       case 0x14: if (a === b) this.npc = tgt; break;
       case 0x15: if (a !== b) this.npc = tgt; break;
       case 0x16: if (a <= 0) this.npc = tgt; break;
@@ -261,7 +260,7 @@ class R5900 {
     switch (rs) {
       case 0x00: this.set(rt, this.fpr[rd] | 0); break;
       case 0x02: this.set(rt, rd === 31 ? this.fcr31 : 0); break;
-      case 0x04: { const tmp = new Float32Array(1); tmp[0] = this.get(rt) >>> 0 === 0 ? 0 : 0; this.fpr[rd] = new DataView(new ArrayBuffer(4)).setUint32(0, this.get(rt) >>> 0, true) || new DataView(new ArrayBuffer(4)).getFloat32(0, true); break; }
+      case 0x04: { const buf = new ArrayBuffer(4); new DataView(buf).setUint32(0, this.get(rt) >>> 0, true); this.fpr[rd] = new DataView(buf).getFloat32(0, true); break; }
       case 0x06: if (rd === 31) this.fcr31 = this.get(rt) >>> 0; break;
       case 0x08: {
         const tf = rt & 1;
@@ -299,6 +298,39 @@ class R5900 {
       case 0x35: this.fpcond = !(a <= b); break;
       case 0x36: this.fpcond = a !== b; break;
       default: break;
+    }
+  }
+
+  cop2Op(ins, pc, rs, rt, rd, sh) {
+    if (typeof VU0 === 'undefined') return;
+    switch (rs) {
+      case 0x00: this.set(rt, VU0.mfc2(rd, (ins >>> 21) & 3)); break;
+      case 0x02: this.set(rt, VU0.cfc2(rd)); break;
+      case 0x04: VU0.mtc2(rd, (ins >>> 21) & 3, this.get(rt)); break;
+      case 0x06: VU0.ctc2(rd, this.get(rt) >>> 0); break;
+      case 0x08: break;
+      case 0x10: {
+        const fn = ins & 0x3F;
+        if (fn === 0x38) {
+          const addr = this.get(4) >>> 0;
+          if (VU0.mem) {
+            const micro = [];
+            for (let i = 0; i < 128; i++) micro.push(VU0.memRead(addr + i * 4, 4));
+            this.execVUMicro(micro);
+          }
+        } else if (fn === 0x39) {
+        }
+        break;
+      }
+      default: break;
+    }
+  }
+
+  execVUMicro(micro) {
+    for (let pc = 0; pc < micro.length && pc < 128; pc++) {
+      const ins = micro[pc];
+      if (ins === 0) break;
+      VU0.execLower(ins);
     }
   }
 
@@ -357,4 +389,4 @@ function loadBIOS(cpu, buf) {
   if (buf.byteLength !== BIOS_SIZE) throw new Error('La BIOS debe ser de 4 MB exactos (' + buf.byteLength + ')');
   cpu.bios.set(new Uint8Array(buf));
   return true;
-      }
+  }
