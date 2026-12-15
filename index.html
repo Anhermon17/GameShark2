@@ -82,9 +82,9 @@
   <pre id="out"></pre>
 </div>
 
-<script src="r5900.js?v=3"></script>
-<script src="hardware.js?v=3"></script>
-<script src="kernel.js?v=3"></script>
+<script src="r5900.js?v=21"></script>
+<script src="hardware.js?v=21"></script>
+<script src="kernel.js?v=21"></script>
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -216,7 +216,14 @@
   $('run').onclick = () => guard(() => {
     const n0 = cpu.steps;
     cpu.run(1000000);
-    log(cpu.halted ? 'Detenido tras ' + (cpu.steps - n0) + ' pasos.' : 'Límite de 1.000.000 de pasos alcanzado.');
+    if (cpu.halted) {
+      log('Detenido tras ' + (cpu.steps - n0) + ' pasos.');
+    } else {
+      log('Límite de 1.000.000 de pasos alcanzado en PC 0x' + hex(cpu.pc));
+      if (typeof cpu.dumpTrace === 'function') {
+        log(cpu.dumpTrace());
+      }
+    }
   });
 
   $('loop').onclick = () => {
