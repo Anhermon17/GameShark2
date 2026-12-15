@@ -82,9 +82,9 @@
   <pre id="out"></pre>
 </div>
 
-<script src="r5900.js?v=22"></script>
-<script src="hardware.js?v=22"></script>
-<script src="kernel.js?v=22"></script>
+<script src="r5900.js?v=26"></script>
+<script src="hardware.js?v=26"></script>
+<script src="kernel.js?v=26"></script>
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -245,11 +245,11 @@
     const f = e.target.files[0]; if (!f) return;
     stopLoop();
     const buf = await f.arrayBuffer();
-    reload = () => { hw.reset(); kernel.reset(); loadELF(cpu, buf); };
+    reload = () => { hw.reset(); kernel.reset(); loadELF(cpu, buf, log); };
     $('out').textContent = '';
     try {
       hw.reset(); kernel.reset();
-      const entry = loadELF(cpu, buf);
+      const entry = loadELF(cpu, buf, log);
       log(f.name + ' cargado. Entrada: 0x' + hex(entry));
     } catch (err) { log('ERROR: ' + err.message); }
     show();
