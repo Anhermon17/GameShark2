@@ -82,9 +82,9 @@
   <pre id="out"></pre>
 </div>
 
-<script src="r5900.js?v=29"></script>
-<script src="hardware.js?v=29"></script>
-<script src="kernel.js?v=29"></script>
+<script src="r5900.js?v=31"></script>
+<script src="hardware.js?v=31"></script>
+<script src="kernel.js?v=31"></script>
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -218,15 +218,15 @@
     const n0 = cpu.steps;
     cpu.run(MAX_BATCH);
     if (cpu.halted) {
-      log('Detenido tras ' + (cpu.steps - n0) + ' pasos.');
+      log('Detenido tras ' + (cpu.steps - n0) + ' pasos.' + (cpu.haltReason ? ' (' + cpu.haltReason + ')' : ''));
+      if (typeof cpu.dumpPayloadSummary === 'function') log(cpu.dumpPayloadSummary());
+      if (typeof cpu.dumpJumps === 'function') log(cpu.dumpJumps());
+      if (typeof cpu.dumpTrace === 'function') log(cpu.dumpTrace());
     } else {
       log('Límite de ' + MAX_BATCH.toLocaleString() + ' pasos alcanzado en PC 0x' + hex(cpu.pc));
-      if (typeof cpu.dumpPayloadSummary === 'function') {
-        log(cpu.dumpPayloadSummary());
-      }
-      if (typeof cpu.dumpTrace === 'function') {
-        log(cpu.dumpTrace());
-      }
+      if (typeof cpu.dumpPayloadSummary === 'function') log(cpu.dumpPayloadSummary());
+      if (typeof cpu.dumpJumps === 'function') log(cpu.dumpJumps());
+      if (typeof cpu.dumpTrace === 'function') log(cpu.dumpTrace());
     }
   });
 
