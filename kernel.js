@@ -80,11 +80,10 @@ function createKernel(cpu, log) {
 
   function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
     if (ch === 2) {
-      // GIF (PATH3)
-      console.log('GIF word: 0x' + (w0>>>0).toString(16).padStart(8,'0'));
-      console.log('GIF word: 0x' + (w1>>>0).toString(16).padStart(8,'0'));
-      console.log('GIF word: 0x' + (w2>>>0).toString(16).padStart(8,'0'));
-      console.log('GIF word: 0x' + (w3>>>0).toString(16).padStart(8,'0'));
+      log('  GIF word 0x' + (w0>>>0).toString(16).padStart(8,'0'));
+      log('  GIF word 0x' + (w1>>>0).toString(16).padStart(8,'0'));
+      log('  GIF word 0x' + (w2>>>0).toString(16).padStart(8,'0'));
+      log('  GIF word 0x' + (w3>>>0).toString(16).padStart(8,'0'));
       if (typeof GS !== 'undefined' && GS.writeGif) {
         GS.writeGif(0x60, w0);
         GS.writeGif(0x60, w1);
@@ -99,11 +98,9 @@ function createKernel(cpu, log) {
   function dmacTransfer(ch) {
     const c = k.dmacCh[ch];
     if (!c.active) return true;
-
     const chcr = c.chcr;
     const mode = (chcr >>> 2) & 3;
     const isChain = (mode === 1);
-
     if (!isChain) {
       const qwc = c.qwc;
       if (qwc === 0) {
@@ -129,19 +126,14 @@ function createKernel(cpu, log) {
       log('  DMAC ch' + ch + ': normal completada, QWC=' + qwc);
       return true;
     }
-
-    // Modo cadena
     const tagAddr = (c.tadr !== 0 ? c.tadr : c.madr) >>> 0;
     const tagLo = cpu.dv.getUint32(tagAddr, true);
     const tagHi = cpu.dv.getUint32(tagAddr + 4, true);
-
     const qwc = tagLo & 0xFFFF;
     const id = (tagLo >>> 28) & 7;
     const irq = (tagLo >>> 31) & 1;
     const addr = tagHi;
-
     log('  DMAC ch' + ch + ' chain: tag@' + hx(tagAddr) + ' QWC=' + qwc + ' ID=' + id + ' ADDR=' + hx(addr));
-
     const transferFrom = (dataAddr, count) => {
       for (let i = 0; i < count; i++) {
         const base = dataAddr + i * 16;
@@ -152,79 +144,41 @@ function createKernel(cpu, log) {
         dmacSendToPeripheral(ch, w0, w1, w2, w3);
       }
     };
-
     switch (id) {
       case TAG_ID.END:
-        c.active = false;
-        c.chcr &= ~CHCR.STR;
-        k.dmacStat |= (1 << ch);
-        if (irq) k.intr |= (1 << ch);
-        return true;
-
+        c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
+        if (irq) k.intr |= (1 << ch); return true;
       case TAG_ID.CNT:
-        if (qwc > 0) {
-          transferFrom(c.madr, qwc);
-          c.madr = (c.madr + qwc * 16) >>> 0;
-        }
-        c.tadr = addr;
-        break;
-
+        if (qwc > 0) { transferFrom(c.madr, qwc); c.madr = (c.madr + qwc * 16) >>> 0; }
+        c.tadr = addr; break;
       case TAG_ID.NEXT:
-        if (qwc > 0) {
-          transferFrom(addr, qwc);
-          c.tadr = (addr + qwc * 16) >>> 0;
-        } else {
-          c.tadr = addr;
-        }
-        break;
-
+        if (qwc > 0) { transferFrom(addr, qwc); c.tadr = (addr + qwc * 16) >>> 0; }
+        else c.tadr = addr; break;
       case TAG_ID.REF:
       case TAG_ID.REFS:
         if (qwc > 0) transferFrom(addr, qwc);
-        if (id === TAG_ID.REF) {
-          c.tadr = (addr + qwc * 16) >>> 0;
-        } else {
-          if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
-          else { c.active = false; c.chcr &= ~CHCR.STR; return true; }
-        }
+        if (id === TAG_ID.REF) c.tadr = (addr + qwc * 16) >>> 0;
+        else { if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
+               else { c.active = false; c.chcr &= ~CHCR.STR; return true; } }
         break;
-
-      case TAG_ID.CALL:
-        c.chainStack.push((tagAddr + 16) >>> 0);
-        c.tadr = addr;
-        break;
-
+      case TAG_ID.CALL: c.chainStack.push((tagAddr + 16) >>> 0); c.tadr = addr; break;
       case TAG_ID.RET:
-        if (c.chainStack.length > 0) {
-          c.tadr = c.chainStack.pop();
-        } else {
-          c.active = false;
-          c.chcr &= ~CHCR.STR;
-          k.dmacStat |= (1 << ch);
-          return true;
-        }
+        if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
+        else { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); return true; }
         break;
-
       case TAG_ID.REFE:
         if (qwc > 0) transferFrom(addr, qwc);
-        c.active = false;
-        c.chcr &= ~CHCR.STR;
-        k.dmacStat |= (1 << ch);
-        if (irq) k.intr |= (1 << ch);
-        return true;
-
+        c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
+        if (irq) k.intr |= (1 << ch); return true;
       default:
         log('  DMAC ch' + ch + ' chain: ID desconocido ' + id);
-        c.active = false;
-        c.chcr &= ~CHCR.STR;
-        return true;
+        c.active = false; c.chcr &= ~CHCR.STR; return true;
     }
     return false;
   }
 
   function onHwWrite(off, v) {
     off &= (HW_SIZE - 1);
-
     for (let ch = 0; ch < 10; ch++) {
       const base = DMAC.CH_BASES[ch];
       if (off >= base && off < base + 0x60) {
@@ -247,7 +201,6 @@ function createKernel(cpu, log) {
         return;
       }
     }
-
     if (off === DMAC.CTRL) { k.dmacCtrl = v >>> 0; return; }
     if (off === DMAC.STAT) { k.dmacStat &= ~v; return; }
     if (off === DMAC.PCR) { k.dmacPcr = v >>> 0; return; }
@@ -255,7 +208,6 @@ function createKernel(cpu, log) {
     if (off === DMAC.RBSR) { k.dmacRbsr = v >>> 0; return; }
     if (off === DMAC.RBOR) { k.dmacRbor = v >>> 0; return; }
     if (off === DMAC.STADR) { k.dmacStadr = v >>> 0; return; }
-
     if (off === HW.INTC_STAT) k.intr &= ~v;
     else if (off === HW.INTC_MASK) k.intrMask = v;
     else if (off === HW.GS_CSR) k.gsCsr = v;
@@ -346,7 +298,6 @@ function createKernel(cpu, log) {
     0x17: () => { k.intrMask &= ~(1 << (arg(0) & 15)); ret(1); },
     0x18: () => ret(0),
     0x19: () => ret(0),
-
     0x20: () => {
       const p = arg(0), id = k.nextId++;
       const t = { id, func: uword(p + 4), stack: uword(p + 8), size: uword(p + 12),
@@ -392,7 +343,6 @@ function createKernel(cpu, log) {
       ret(k.heapEnd);
     },
     0x3E: () => ret(k.heapEnd),
-
     0x40: () => {
       const p = arg(0), id = k.nextId++;
       const init = word(p + 8), count = word(p + 0), max = word(p + 4);
@@ -410,7 +360,6 @@ function createKernel(cpu, log) {
       ret(arg(0)); },
     0x45: () => { const s = k.semas.get(arg(0)); if (s && s.count > 0) { s.count--; ret(arg(0)); } else ret(-1); },
     0x46: () => H[0x45](),
-
     0x64: () => {},
     0x70: () => cpu.set64(2, k.imr),
     0x71: () => { k.imr = cpu.get64(4); },
@@ -482,4 +431,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-    }
+}
