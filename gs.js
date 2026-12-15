@@ -1,5 +1,4 @@
 // Rasterizer GS con texturas y color interpolado (Gouraud).
-// Logs de diagnóstico visibles vía this.log() para depurar en móvil.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -20,7 +19,7 @@ const GS = {
   texPSM: 0, texTBW: 0,
   alpha: 0, test: 0, fba: 0, fogcol: 0, prmod: 0,
   iip: 0, tme: 0,
-  verbose: true,   // activa logs de diagnóstico
+  verbose: true,
 
   init(canvas, log) {
     this.canvas = canvas;
@@ -104,9 +103,7 @@ const GS = {
         this.pendingRegs.push(reg);
       }
       this.pendingReg = this.pendingRegs[this.pendingRegs.length - 1] || 0;
-      if (eop) {
-        this.pendingRegs.length = 0;
-      }
+      if (eop) this.pendingRegs.length = 0;
     } else {
       this.processGifReg(this.pendingReg, v);
     }
@@ -368,7 +365,6 @@ const GS = {
     if (!this.ctx) return;
     const fb = this.framebuffer;
     if (this.verbose && this.log) {
-      // Buscamos un píxel no negro como prueba
       let found = null;
       for (let y = 0; y < this.height && !found; y++) {
         for (let x = 0; x < this.width; x++) {
