@@ -1,4 +1,5 @@
 // Rasterizer GS con texturas y color interpolado (Gouraud).
+// Fix: processGifReg PRIM extrae primType/iip/tme; fillTriangle/fillSprite respetan tme.
 const GS = {
   framebuffer: null,
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
@@ -15,11 +16,10 @@ const GS = {
   frameReady: false, log: null,
   pendingReg: 0, pendingRegs: [],
   tex0: null, tex1: null, tex2: null, clut: null,
-  tex: null,          // Uint16Array con el contenido de la textura actual
-  texW: 0, texH: 0,
+  tex: null, texW: 0, texH: 0, texReady: false,
   texPSM: 0, texTBW: 0,
   alpha: 0, test: 0, fba: 0, fogcol: 0, prmod: 0,
-  iip: 0,             // color interpolado (1) o plano (0)
+  iip: 0, tme: 0,
 
   init(canvas, log) {
     this.canvas = canvas;
@@ -45,10 +45,10 @@ const GS = {
     this.frameReady = false;
     this.pendingReg = 0; this.pendingRegs.length = 0;
     this.tex0 = null; this.tex1 = null; this.tex2 = null; this.clut = null;
-    this.tex = null; this.texW = 0; this.texH = 0;
+    this.tex = null; this.texW = 0; this.texH = 0; this.texReady = false;
     this.texPSM = 0; this.texTBW = 0;
     this.alpha = 0; this.test = 0; this.fba = 0; this.fogcol = 0; this.prmod = 0;
-    this.iip = 0;
+    this.iip = 0; this.tme = 0;
   },
 
   writePriv(off, v) {
@@ -99,9 +99,6 @@ const GS = {
       }
       this.pendingReg = this.pendingRegs[this.pendingRegs.length - 1] || 0;
       if (eop) {
-        // Cuando llega EOP, aplicamos los DATA pendientes (que pueden ser n-loop)
-        // En nuestro GS simplificado: el DATA se aplica al último REG pendiente.
-        // Para n-loop (varios DATA por REG) se procesa en processGifReg con estado.
         this.pendingRegs.length = 0;
       }
     } else {
@@ -111,7 +108,16 @@ const GS = {
 
   processGifReg(reg, v) {
     switch (reg) {
-      case 0x00: this.rgb[0] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
+      case 0x00: {
+        // PRIM: color 0 + primType (bits 27-29), iip (bit 30), tme (bit 31)
+        this.rgb[0] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
+        this.primType = (v >>> 27) & 7;
+        this.iip = (v >>> 30) & 1;
+        this.tme = (v >>> 31) & 1;
+        this.queue.length = 0;   // nueva primitiva: limpiamos cola residual
+        this.vtxCount = 0;
+        break;
+      }
       case 0x01: this.rgb[1] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
       case 0x02: this.rgb[2] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
       case 0x03: this.curColor = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF]; break;
@@ -157,21 +163,19 @@ const GS = {
       case 0x10: this.test = v; break;
       case 0x11: this.fba = v; break;
       case 0x12: {
-        // FRAME: FBW en bits 16..21, FBP en bits 0..8
         this.fbw = ((v >>> 16) & 0x3F) * 64;
         this.fbp = v & 0x1FF;
         break;
       }
       case 0x13: this.fbv = v; break;
       case 0x14: {
-        // FRAME2: FBW en bits 0..5, FBH en bits 6..15
         this.fbw = (v & 0x3F) * 64;
         this.fbh = ((v >>> 6) & 0x3FF) * 2;
         this.fbp = (v >>> 16) & 0x1FFF;
         break;
       }
       case 0x15: this.flushPacket(); break;
-      case 0x16: { // UV
+      case 0x16: {
         const u = v & 0x3FFF, vv = (v >>> 16) & 0x3FFF;
         this.curUV = [u / 16, vv / 16];
         break;
@@ -180,47 +184,41 @@ const GS = {
     }
   },
 
-  // Carga la textura desde RAM (cpu.ram) al buffer interno
   uploadTexture() {
     if (!this.tex0 || !this.texW || !this.texH) return;
     if (typeof cpu === 'undefined') return;
     const { tbp, tw, th, psm, tbw } = this.tex0;
-    // TBP está en bloques de 256 bytes (word = tbp * 64)
     const base = (tbp & 0x3FFF) * 256;
-    // Reservamos el buffer
     if (!this.tex || this.tex.length !== tw * th) {
       this.tex = new Uint16Array(tw * th);
     }
-    // PSM: 0=PSMCT32, 1=PSMCT24, 2=PSMCT16, 0x13=PSMT8, 0x14=PSMT4
-    // Simplificado: asumimos textura lineal, no swizzle.
     const W = tw, H = th;
     const ram = cpu.ram;
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         let rgba = 0xFFFFFFFF;
-        if (psm === 0) { // 32-bit RGBA
+        if (psm === 0) {
           const off = base + ((y * tbw + x) * 4);
           if (off + 4 > ram.length) continue;
           const r = ram[off], g = ram[off + 1], b = ram[off + 2], a = ram[off + 3];
           rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
-        } else if (psm === 2) { // 16-bit RGBA5551
+        } else if (psm === 2) {
           const off = base + ((y * tbw + x) * 2);
           if (off + 2 > ram.length) continue;
           const v = ram[off] | (ram[off + 1] << 8);
           const r = (v & 0x1F) << 3, g = ((v >>> 5) & 0x1F) << 3, b = ((v >>> 10) & 0x1F) << 3;
           const a = (v >>> 15) ? 0xFF : 0;
           rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
-        } else if (psm === 0x13) { // 8-bit paletted
+        } else if (psm === 0x13) {
           const off = base + (y * tbw + x);
           if (off >= ram.length) continue;
           const idx = ram[off];
-          // CLUT: simplificamos leyendo 256 entradas de 4 bytes a partir de clut*256
           const clutBase = ((this.clut || 0) & 0x3FFF) * 64;
           const cOff = clutBase + idx * 4;
           if (cOff + 4 > ram.length) continue;
           const r = ram[cOff], g = ram[cOff + 1], b = ram[cOff + 2], a = ram[cOff + 3];
           rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
-        } else if (psm === 0x14) { // 4-bit paletted
+        } else if (psm === 0x14) {
           const off = base + ((y * tbw + x) >> 1);
           if (off >= ram.length) continue;
           const byte = ram[off];
@@ -231,13 +229,16 @@ const GS = {
           const r = ram[cOff], g = ram[cOff + 1], b = ram[cOff + 2], a = ram[cOff + 3];
           rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
         }
-        this.tex[y * W + x] = rgba & 0xFFFF; // guardamos solo 16 bits (RGB565)
+        // Guardamos RGB565 en 16 bits
+        const rr = (rgba & 0xFF) >> 3;
+        const gg = ((rgba >>> 8) & 0xFF) >> 3;
+        const bb = ((rgba >>> 16) & 0xFF) >> 3;
+        this.tex[y * W + x] = (bb << 10) | (gg << 5) | rr;
       }
     }
     this.texReady = true;
   },
 
-  // Muestreo nearest (sin filtrado) de la textura
   sampleTex(u, v) {
     if (!this.tex || !this.texW || !this.texH) return 0xFFFFFFFF;
     const W = this.texW, H = this.texH;
@@ -298,7 +299,7 @@ const GS = {
     const area = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1);
     if (area === 0) return;
     const sign = area > 0 ? 1 : -1;
-    const useTex = !!(this.tex0 && this.texReady);
+    const useTex = this.tme && this.tex0 && this.texReady;
     const useGouraud = this.iip === 1;
     const colA = a.color, colB = b.color, colC = c.color;
     for (let y = minY; y <= maxY; y++) {
@@ -332,7 +333,7 @@ const GS = {
     const fb = this.framebuffer, W = this.width, H = this.height;
     const xs = Math.max(0, x | 0), ys = Math.max(0, y | 0);
     const xe = Math.min(W, (x + w) | 0), ye = Math.min(H, (y + h) | 0);
-    const useTex = !!(this.tex0 && this.texReady);
+    const useTex = this.tme && this.tex0 && this.texReady;
     const col = a.color;
     for (let yy = ys; yy < ye; yy++) {
       const row = yy * W;
