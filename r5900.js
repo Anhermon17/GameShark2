@@ -1,10 +1,10 @@
-// Núcleo del Emotion Engine (MIPS R5900) con correcciones de delay slot/unaligned, rastro y cargador de ELF embebido.
+// Núcleo del Emotion Engine (MIPS R5900) con inspector profundo de payload, RAM y arranque directo.
 const RAM_SIZE = 32 * 1024 * 1024;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
 const hex64 = (v) => (BigInt.asUintN(64, v)).toString(16).padStart(16, '0');
-const R5900_VERSION = 'R5900 v25 Play!-Inspired Fixes + Embedded ELF Loader';
+const R5900_VERSION = 'R5900 v26 Deep Payload & RAM Inspector';
 
 class R5900 {
   constructor() {
@@ -104,10 +104,11 @@ class R5900 {
       if (r.min < minAddr) minAddr = r.min;
       if (r.max > maxAddr) maxAddr = r.max;
     }
-    if (!Number.isFinite(minAddr) || maxAddr <= minAddr) return [];
 
-    const start = Math.max(0, minAddr);
-    const end = Math.min(RAM_SIZE - 52, maxAddr + 1);
+    const start = Number.isFinite(minAddr) ? Math.max(0, minAddr - 0x200) : 0;
+    const end = Number.isFinite(minAddr) && maxAddr > minAddr
+      ? Math.min(RAM_SIZE - 52, maxAddr + 1)
+      : RAM_SIZE - 52;
     const matches = [];
 
     for (let addr = start; addr <= end; addr++) {
@@ -134,6 +135,14 @@ class R5900 {
     return matches;
   }
 
+  hexBytes(addr, len) {
+    const out = [];
+    for (let i = 0; i < len && addr + i < RAM_SIZE; i++) {
+      out.push(this.ram[addr + i].toString(16).padStart(2, '0'));
+    }
+    return out.join(' ');
+  }
+
   scanPayloadForElf() {
     let minAddr = Infinity;
     let maxAddr = 0;
@@ -141,23 +150,12 @@ class R5900 {
       if (r.min < minAddr) minAddr = r.min;
       if (r.max > maxAddr) maxAddr = r.max;
     }
-    if (!Number.isFinite(minAddr) || maxAddr <= minAddr) {
-      return '[ELF SCAN] Sin rango de payload para escanear.';
-    }
+    const start = Number.isFinite(minAddr) ? minAddr : 0x0028c807;
+    const end = Number.isFinite(minAddr) && maxAddr > minAddr ? maxAddr : 0x004395f3;
 
-    const start = Math.max(0, minAddr);
-    const end = Math.min(RAM_SIZE - 4, maxAddr + 1);
     const lines = [`[ELF SCAN en 0x${hex(start)}..0x${hex(end)}]:`];
-
-    const hexBytes = (addr, len) => {
-      const out = [];
-      for (let i = 0; i < len && addr + i < RAM_SIZE; i++) {
-        out.push(this.ram[addr + i].toString(16).padStart(2, '0'));
-      }
-      return out.join(' ');
-    };
-
-    lines.push(`  Inicio payload @0x${hex(start)}: ${hexBytes(start, 32)}`);
+    lines.push(`  Bytes @0x${hex(start)}: ${this.hexBytes(start, 32)}`);
+    lines.push(`  Bytes @PC (0x${hex(this.pc)}): ${this.hexBytes(this.phys(this.pc), 32)}`);
 
     const found = this.findEmbeddedElfs();
     if (found.length === 0) {
@@ -167,7 +165,7 @@ class R5900 {
         lines.push(
           `  ELF embebido @0x${hex(m.offset)} | entry=0x${hex(m.entry)} phoff=0x${m.phoff.toString(16)} phnum=${m.phnum}`
         );
-        lines.push(`    bytes: ${hexBytes(m.offset, 32)}`);
+        lines.push(`    bytes: ${this.hexBytes(m.offset, 32)}`);
       }
       if (found.length > 8) lines.push(`  ... (${found.length} ELFs encontrados)`);
     }
@@ -185,6 +183,22 @@ class R5900 {
     if (typeof console !== 'undefined') console.log(msg);
     if (typeof outLog === 'function') outLog(msg);
     return loadELF(this, elfSlice, outLog);
+  }
+
+  jumpToPayloadStart(outLog) {
+    let minAddr = Infinity;
+    for (const r of this._payloadRegions.values()) {
+      if (r.min < minAddr) minAddr = r.min;
+    }
+    const target = Number.isFinite(minAddr) ? minAddr : 0x0028c807;
+    this.halted = false;
+    this.haltReason = '';
+    this.pc = target >>> 0;
+    this.npc = (target + 4) >>> 0;
+    const msg = `[JUMP PAYLOAD START] PC=0x${hex(this.pc)} (bytes: ${this.hexBytes(target, 16)})`;
+    if (typeof console !== 'undefined') console.log(msg);
+    if (typeof outLog === 'function') outLog(msg);
+    return this.pc;
   }
 
   get(r) { return this.gpr[r * 4] | 0; }
