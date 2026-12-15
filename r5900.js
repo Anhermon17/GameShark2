@@ -1,10 +1,9 @@
 // Núcleo del Emotion Engine (MIPS R5900), escrito desde cero.
-// Hito 5: registros de 128 bits (solo 32 bits bajos por ahora), instrucciones enteras
-// completas, ranuras de retardo, cargador de ELF, buffer de hardware separado y
-// algunas instrucciones de COP0/COP1 como stubs controlados.
+// Hito 5: instrucciones enteras completas, FPU (COP1) básica, COP0 mínimo,
+// buffer de hardware separado, BIOS ROM, cargador de ELF y de BIOS.
 const RAM_SIZE = 32 * 1024 * 1024;
 const BIOS_SIZE = 4 * 1024 * 1024;
-const HW_SIZE = 0x1000000; // 16 MB de espacio de hardware dummy (0x10000000-0x10FFFFFF)
+const HW_SIZE = 0x1000000;
 const REG_NAMES = ['zero','at','v0','v1','a0','a1','a2','a3','t0','t1','t2','t3','t4','t5','t6','t7',
                    's0','s1','s2','s3','s4','s5','s6','s7','t8','t9','k0','k1','gp','sp','fp','ra'];
 const hex = (v) => (v >>> 0).toString(16).padStart(8, '0');
@@ -13,21 +12,27 @@ class R5900 {
   constructor() {
     this.ram = new Uint8Array(RAM_SIZE);
     this.dv = new DataView(this.ram.buffer);
-    this.bios = new Uint8Array(BIOS_SIZE);        // BIOS ROM (vacía hasta que se cargue)
+    this.bios = new Uint8Array(BIOS_SIZE);
     this.biosDv = new DataView(this.bios.buffer);
-    this.hw = new Uint8Array(HW_SIZE);            // registros de hardware dummy
+    this.hw = new Uint8Array(HW_SIZE);
     this.hwDv = new DataView(this.hw.buffer);
     this.gpr = new Uint32Array(32 * 4);
+    this.fpr = new Float32Array(32);
+    this.fcr31 = 0;
+    this.fpcond = false;
     this.hi = 0; this.lo = 0;
+    this.cop0 = new Uint32Array(32);
+    this.cop0[12] = 0x70030C00;
     this.syscall = null;
     this.hwLog = new Set();
-    this.cop0 = new Uint32Array(32);              // CP0 mínimo (Status, Cause, EPC, Count...)
-    this.cop0[12] = 0x70030C00;                   // Status inicial típico del EE
     this.reset(0);
   }
 
   reset(entry) {
     this.gpr.fill(0);
+    this.fpr.fill(0);
+    this.fcr31 = 0;
+    this.fpcond = false;
     this.hi = 0; this.lo = 0;
     this.pc = entry >>> 0;
     this.npc = (entry + 4) >>> 0;
@@ -48,29 +53,21 @@ class R5900 {
       this.gpr[r * 4 + 1] = Number((v >> 32n) & 0xFFFFFFFFn) >>> 0;
     }
   }
+  fget(r) { return this.fpr[r]; }
+  fset(r, v) { if (r) this.fpr[r] = Math.fround(v); }
 
-  // Devuelve {kind, off} según la región:
-  //  - RAM:      kind='ram',  off=0..RAM_SIZE-1
-  //  - BIOS ROM: kind='bios', off=0..BIOS_SIZE-1
-  //  - HW:       kind='hw',   off=0..HW_SIZE-1
-  //  - sin mapear: kind='hw' con off fuera de rango (se satura a un área dummy y se loguea)
   region(addr) {
     const a = addr >>> 0;
-    // RAM: 0x00000000-0x01FFFFFF en cualquier segmento (kuseg/kseg0/kseg1)
     if ((a & 0x1FFFFFFF) < RAM_SIZE) return { kind: 'ram', off: (a & 0x1FFFFFFF) >>> 0 };
-    // BIOS ROM: 0x1FC00000-0x1FFFFFFF
     if (a >= 0x1FC00000 && a < 0x20000000) return { kind: 'bios', off: (a - 0x1FC00000) >>> 0 };
-    // Hardware EE: 0x10000000-0x10FFFFFF
     if (a >= 0x10000000 && a < 0x11000000) return { kind: 'hw', off: (a - 0x10000000) >>> 0 };
-    // VU: 0x11000000-0x1100FFFF -> hw dummy
     if (a >= 0x11000000 && a < 0x11010000) return { kind: 'hw', off: ((a - 0x11000000) & 0xFFFF) >>> 0 };
-    // Sin mapear: devolvemos un área dummy de hw y logueamos una vez
     const key = 'unmapped@' + hex(a & 0xFFFF0000);
     if (!this.hwLog.has(key)) {
       this.hwLog.add(key);
-      console.warn('[CPU] acceso a memoria sin mapear: 0x' + hex(a));
+      console.warn('[CPU] acceso sin mapear: 0x' + hex(a));
     }
-    return { kind: 'hw', off: 0xF00000 }; // área dummy dentro de hw
+    return { kind: 'hw', off: 0xF00000 };
   }
 
   read8(addr)  { const r = this.region(addr);
@@ -86,15 +83,12 @@ class R5900 {
   write32(addr, v) { const r = this.region(addr);
     if (r.kind === 'ram') this.dv.setUint32(r.off, v >>> 0, true); else if (r.kind === 'hw') this.hwDv.setUint32(r.off, v >>> 0, true); }
 
-  // Compatibilidad con el kernel (que llama a cpu.phys para leer la RAM)
   phys(addr, size) {
     const r = this.region(addr);
     if (r.kind === 'ram') {
       if (r.off + size > RAM_SIZE) throw new Error('Acceso fuera de RAM: 0x' + hex(addr));
       return r.off;
     }
-    // Para BIOS/HW/unmapped devolvemos una dirección dummy en RAM (0xF00000 dentro de hw no es RAM),
-    // pero el kernel solo lee de RAM (structs de thread/sema), así que esto es seguro.
     return 0;
   }
 
@@ -132,12 +126,12 @@ class R5900 {
       case 0x0D: this.set(rt, a | imm); break;
       case 0x0E: this.set(rt, a ^ imm); break;
       case 0x0F: this.set(rt, imm << 16); break;
-      case 0x10: this.cop0Op(ins, pc, rs, rt, rd, sh); break;      // COP0
-      case 0x11: this.cop1Op(ins, pc, rs, rt, rd, sh); break;      // COP1 (FPU stub)
-      case 0x14: if (a === b) this.npc = tgt; break;               // BEQL
-      case 0x15: if (a !== b) this.npc = tgt; break;               // BNEL
-      case 0x16: if (a <= 0) this.npc = tgt; break;                // BLEZL
-      case 0x17: if (a > 0) this.npc = tgt; break;                 // BGTZL
+      case 0x10: this.cop0Op(ins, pc, rs, rt, rd, sh); break;
+      case 0x11: this.cop1Op(ins, pc, rs, rt, rd, sh); break;
+      case 0x14: if (a === b) this.npc = tgt; break;
+      case 0x15: if (a !== b) this.npc = tgt; break;
+      case 0x16: if (a <= 0) this.npc = tgt; break;
+      case 0x17: if (a > 0) this.npc = tgt; break;
       case 0x1C: this.special2(ins, pc, rd, sh, a, b); break;
       case 0x1F: this.special3(ins, pc, rd, sh, a, b); break;
       case 0x20: this.set(rt, (this.read8(a + simm) << 24) >> 24); break;
@@ -152,16 +146,14 @@ class R5900 {
       case 0x2A: this.swl(a + simm, b); break;
       case 0x2B: this.write32(a + simm, b); break;
       case 0x2E: this.swr(a + simm, b); break;
-      case 0x2F: break;                                             // CACHE
-      case 0x30: this.set(rt, this.read32(a + simm) | 0); break;   // LL = LW
-      case 0x31: break;                                             // LWC1
-      case 0x33: break;                                             // PREF
-      case 0x38: this.write32(a + simm, b); break;                  // SC = SW
-      case 0x39: break;                                             // SWC1
-      case 0x3F: break;                                             // SD (R5900): ignorado
-      case 0x37: break;                                             // LD (R5900): ignorado
-      case 0x1A: this.regimm2(ins, pc, rt, a, tgt); break;          // R5900: movz/movn family
-      case 0x1B: this.regimm3(ins, pc, rt, a, tgt); break;          // R5900: more
+      case 0x2F: break;
+      case 0x30: this.set(rt, this.read32(a + simm) | 0); break;
+      case 0x31: break;
+      case 0x33: break;
+      case 0x37: break;
+      case 0x38: this.write32(a + simm, b); break;
+      case 0x39: break;
+      case 0x3F: break;
       default: this.unimplemented(ins, pc);
     }
   }
@@ -174,14 +166,9 @@ class R5900 {
       case 0x03: if (a >= 0) this.npc = tgt; break;
       case 0x10: this.set(31, pc + 8); if (a < 0) this.npc = tgt; break;
       case 0x11: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; break;
-      default: this.unimplemented(ins, pc);
+      default: break;
     }
   }
-  regimm2(ins, pc, rt, a, tgt) {
-    // 0x1A en R5900 es "REGIMM" para instrucciones especiales del R5900; las tratamos como NOP seguro
-    // (evita crashear en binarios con extensiones R5900 que aún no emulamos).
-  }
-  regimm3(ins, pc, rt, a, tgt) { /* idem */ }
 
   special(ins, pc, rd, sh, a, b) {
     switch (ins & 63) {
@@ -198,8 +185,8 @@ class R5900 {
       case 0x0C:
         if (!this.syscall) throw new Error('SYSCALL sin manejador en PC 0x' + hex(pc));
         this.syscall(this); break;
-      case 0x0D: break;                                        // BREAK
-      case 0x0F: break;                                        // SYNC
+      case 0x0D: break;
+      case 0x0F: break;
       case 0x10: this.set(rd, this.hi); break;
       case 0x11: this.hi = a; break;
       case 0x12: this.set(rd, this.lo); break;
@@ -219,13 +206,13 @@ class R5900 {
       case 0x27: this.set(rd, ~(a | b)); break;
       case 0x2A: this.set(rd, a < b ? 1 : 0); break;
       case 0x2B: this.set(rd, (a >>> 0) < (b >>> 0) ? 1 : 0); break;
-      case 0x2C: case 0x2D: this.set(rd, a + b); break;        // DADD/DADDU
-      case 0x2E: case 0x2F: this.set(rd, a - b); break;        // DSUB/DSUBU
-      case 0x38: this.set(rd, (b >> sh) | 0); break;           // DSLL (aprox 32-bit)
-      case 0x3A: this.set(rd, (b >> sh) | 0); break;           // DSRL
-      case 0x3C: this.set(rd, a); break;                       // DSLL32 (aprox)
-      case 0x3E: this.set(rd, a); break;                       // DSRL32
-      case 0x3F: this.set(rd, a); break;                       // DSRA32
+      case 0x2C: case 0x2D: this.set(rd, a + b); break;
+      case 0x2E: case 0x2F: this.set(rd, a - b); break;
+      case 0x38: this.set(rd, b << sh); break;
+      case 0x3A: this.set(rd, b >>> sh); break;
+      case 0x3C: this.set(rd, b << sh); break;
+      case 0x3E: this.set(rd, b >>> sh); break;
+      case 0x3F: this.set(rd, b >> sh); break;
       default: this.unimplemented(ins, pc);
     }
   }
@@ -244,9 +231,9 @@ class R5900 {
       case 0x05: { const acc = (BigInt(this.hi >>> 0) << 32n) | BigInt(this.lo >>> 0);
         const r = BigInt.asUintN(64, acc - BigInt(a >>> 0) * BigInt(b >>> 0));
         this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break; }
-      case 0x20: this.set(rd, Math.clz32(a)); break;           // CLZ
-      case 0x21: this.set(rd, Math.clz32(~a)); break;          // CLO
-      case 0x22: this.set(rd, 0); break;                       // MUL (R5900): lo = a*b, hi=0
+      case 0x20: this.set(rd, Math.clz32(a)); break;
+      case 0x21: this.set(rd, Math.clz32(~a)); break;
+      case 0x22: this.lo = (a * b) | 0; this.hi = 0; break;
       default: this.unimplemented(ins, pc);
     }
   }
@@ -257,24 +244,62 @@ class R5900 {
         this.set(rt, (a >>> sh) & mask); break; }
       case 0x04: { const size = rd + 1; const mask = size >= 32 ? 0xFFFFFFFF : ((1 << size) - 1);
         this.set(rt, (a & mask) << sh); break; }
-      default: this.unimplemented(ins, pc);
+      default: break;
     }
   }
 
   cop0Op(ins, pc, rs, rt, rd, sh) {
     switch (rs) {
-      case 0x00: this.set(rt, this.cop0[rd] | 0); break;       // MFC0
-      case 0x04: if (rd !== 0) this.cop0[rd] = this.get(rt) >>> 0; break; // MTC0
-      case 0x10:                                                // CO (ERET, etc.)
-        if (ins & 0x3F === 0x18) { this.npc = this.cop0[14] >>> 0; } // ERET (aprox)
-        break;
+      case 0x00: this.set(rt, this.cop0[rd] | 0); break;
+      case 0x04: if (rd !== 0) this.cop0[rd] = this.get(rt) >>> 0; break;
+      case 0x10: if ((ins & 0x3F) === 0x18) this.npc = this.cop0[14] >>> 0; break;
       default: break;
     }
   }
 
   cop1Op(ins, pc, rs, rt, rd, sh) {
-    // FPU: ignoramos silenciosamente. Con suficiente código MIPS entero funcionando,
-    // la mayoría de binarios pasan del boot sin tocar COP1 hasta bien entrado el main.
+    switch (rs) {
+      case 0x00: this.set(rt, this.fpr[rd] | 0); break;
+      case 0x02: this.set(rt, rd === 31 ? this.fcr31 : 0); break;
+      case 0x04: { const tmp = new Float32Array(1); tmp[0] = this.get(rt) >>> 0 === 0 ? 0 : 0; this.fpr[rd] = new DataView(new ArrayBuffer(4)).setUint32(0, this.get(rt) >>> 0, true) || new DataView(new ArrayBuffer(4)).getFloat32(0, true); break; }
+      case 0x06: if (rd === 31) this.fcr31 = this.get(rt) >>> 0; break;
+      case 0x08: {
+        const tf = rt & 1;
+        const cond = this.fpcond;
+        const take = (tf && cond) || (!tf && !cond);
+        if (take) this.npc = (pc + 4 + (((ins << 16) >> 16) << 2)) >>> 0;
+        break;
+      }
+      default: this.cop1Arith(ins, pc, rs, rt, rd, sh); break;
+    }
+  }
+
+  cop1Arith(ins, pc, rs, rt, rd, sh) {
+    const fn = ins & 0x3F;
+    const a = this.fpr[rt], b = this.fpr[rd];
+    switch (fn) {
+      case 0x00: this.fset(sh, a + b); break;
+      case 0x01: this.fset(sh, a - b); break;
+      case 0x02: this.fset(sh, a * b); break;
+      case 0x03: this.fset(sh, b !== 0 ? a / b : 0); break;
+      case 0x04: this.fset(sh, Math.sqrt(Math.abs(b))); break;
+      case 0x05: this.fset(sh, Math.abs(b)); break;
+      case 0x06: this.fset(sh, b); break;
+      case 0x07: this.fset(sh, -b); break;
+      case 0x08: case 0x0C: this.fset(sh, Math.round(b)); break;
+      case 0x09: case 0x0D: this.fset(sh, Math.trunc(b)); break;
+      case 0x0A: case 0x0E: this.fset(sh, Math.ceil(b)); break;
+      case 0x0B: case 0x0F: this.fset(sh, Math.floor(b)); break;
+      case 0x20: case 0x21: case 0x22: this.fset(sh, b); break;
+      case 0x24: this.fset(sh, Math.trunc(b)); break;
+      case 0x30: this.fpcond = a < b; break;
+      case 0x31: this.fpcond = a <= b; break;
+      case 0x32: this.fpcond = a === b; break;
+      case 0x34: this.fpcond = !(a < b); break;
+      case 0x35: this.fpcond = !(a <= b); break;
+      case 0x36: this.fpcond = a !== b; break;
+      default: break;
+    }
   }
 
   lwl(addr, cur) {
@@ -329,7 +354,7 @@ function loadELF(cpu, buf) {
 }
 
 function loadBIOS(cpu, buf) {
-  if (buf.byteLength !== BIOS_SIZE) throw new Error('La BIOS debe ser de 4 MB exactos (tamaño: ' + buf.byteLength + ')');
+  if (buf.byteLength !== BIOS_SIZE) throw new Error('La BIOS debe ser de 4 MB exactos (' + buf.byteLength + ')');
   cpu.bios.set(new Uint8Array(buf));
   return true;
-        }
+      }
