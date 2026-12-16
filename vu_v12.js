@@ -1,11 +1,10 @@
-// VU0/VU1 v11 — C1: branches + integers + ILW/ISW + XGKICK + LQ/SQ/LQI/SQI
+// VU0/VU1 v12 — fix opcodes (branches/XGKICK ahora en 0x35-0x3F)
 const VU = {
   vf: null, vi: null, acc: [0,0,0,0], q: 0, p: 0, i: 0, r: 0,
   status: 0, mac: 0, clip: 0, rflag: 0,
-  pc: 0,                    // PC para branches (en unidades de word de 4 bytes)
-  running: false, isVU1: false,
+  pc: 0, running: false, isVU1: false,
   mem: null, memSize: 0, log: null,
-  onXGKick: null,           // callback(addr) para XGKICK → GS
+  onXGKick: null,
 
   init(isVU1, log) {
     this.isVU1 = isVU1;
@@ -76,14 +75,12 @@ const VU = {
     }
   },
 
-  // Ejecuta una instrucción lower (32 bits)
   execLower(ins) {
     const op = ins & 0x3F;
 
-    // === LQ / SQ / LQI / SQI ===
+    // LQ/SQ/LQI/SQI (0x20-0x23)
     if (op === 0x20) {
-      const is_ = (ins >>> 11) & 0xF;
-      const ft_ = (ins >>> 16) & 0x1F;
+      const is_ = (ins >>> 11) & 0xF, ft_ = (ins >>> 16) & 0x1F;
       const addr = this.vi[is_] & (this.memSize - 1);
       if (ft_ !== 0) {
         this.vf[ft_ * 4 + 0] = bitsToFloat(this.memRead((addr + 0) & (this.memSize - 1), 4));
@@ -94,8 +91,7 @@ const VU = {
       return [0, 0, 0, 0];
     }
     if (op === 0x21) {
-      const it_ = (ins >>> 16) & 0xF;
-      const fs_ = (ins >>> 11) & 0x1F;
+      const it_ = (ins >>> 16) & 0xF, fs_ = (ins >>> 11) & 0x1F;
       const addr = this.vi[it_] & (this.memSize - 1);
       this.memWrite((addr + 0) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 0]), 4);
       this.memWrite((addr + 4) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 1]), 4);
@@ -103,9 +99,8 @@ const VU = {
       this.memWrite((addr + 12) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 3]), 4);
       return [0, 0, 0, 0];
     }
-    if (op === 0x22) { // LQI
-      const is_ = (ins >>> 11) & 0xF;
-      const ft_ = (ins >>> 16) & 0x1F;
+    if (op === 0x22) {
+      const is_ = (ins >>> 11) & 0xF, ft_ = (ins >>> 16) & 0x1F;
       const addr = this.vi[is_] & (this.memSize - 1);
       if (ft_ !== 0) {
         this.vf[ft_ * 4 + 0] = bitsToFloat(this.memRead((addr + 0) & (this.memSize - 1), 4));
@@ -116,9 +111,8 @@ const VU = {
       this.vi[is_] = (this.vi[is_] + 16) & (this.memSize - 1);
       return [0, 0, 0, 0];
     }
-    if (op === 0x23) { // SQI
-      const it_ = (ins >>> 16) & 0xF;
-      const fs_ = (ins >>> 11) & 0x1F;
+    if (op === 0x23) {
+      const it_ = (ins >>> 16) & 0xF, fs_ = (ins >>> 11) & 0x1F;
       const addr = this.vi[it_] & (this.memSize - 1);
       this.memWrite((addr + 0) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 0]), 4);
       this.memWrite((addr + 4) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 1]), 4);
@@ -128,70 +122,57 @@ const VU = {
       return [0, 0, 0, 0];
     }
 
-    // === C1: ILW / ISW (16-bit, VI es word address = byte offset * 2) ===
-    if (op === 0x24) { // ILW: VI[ft] = sign_extend_16(VUmem[VI[is] * 2])
-      const ft_ = (ins >>> 16) & 0xF;
-      const is_ = (ins >>> 11) & 0xF;
+    // ILW/ISW (0x24-0x25)
+    if (op === 0x24) {
+      const ft_ = (ins >>> 16) & 0xF, is_ = (ins >>> 11) & 0xF;
       const byteAddr = (this.vi[is_] * 2) & (this.memSize - 1);
       const val16 = this.memRead(byteAddr, 2);
       const val32 = (val16 & 0x8000) ? ((val16 | 0xFFFF0000) >>> 0) : val16;
       if (ft_ !== 0) this.vi[ft_] = val32 >>> 0;
       return [0, 0, 0, 0];
     }
-    if (op === 0x25) { // ISW: VUmem[VI[it] * 2] = VI[fs] & 0xFFFF
-      const it_ = (ins >>> 16) & 0xF;
-      const fs_ = (ins >>> 11) & 0xF;
+    if (op === 0x25) {
+      const it_ = (ins >>> 16) & 0xF, fs_ = (ins >>> 11) & 0xF;
       const byteAddr = (this.vi[it_] * 2) & (this.memSize - 1);
       this.memWrite(byteAddr, this.vi[fs_] & 0xFFFF, 2);
       return [0, 0, 0, 0];
     }
 
-    // === C1: integer arithmetic (VI ops) ===
-    if (op === 0x30) { // VIADD: VI[fd] = VI[fs] + VI[ft]
-      const fd = (ins >>> 6) & 0xF;
-      const fs_ = (ins >>> 11) & 0xF;
-      const ft_ = (ins >>> 16) & 0xF;
+    // Integer ops (0x30-0x34)
+    if (op === 0x30) {
+      const fd = (ins >>> 6) & 0xF, fs_ = (ins >>> 11) & 0xF, ft_ = (ins >>> 16) & 0xF;
       if (fd !== 0) this.vi[fd] = (this.vi[fs_] + this.vi[ft_]) >>> 0;
       return [0, 0, 0, 0];
     }
-    if (op === 0x31) { // VIADDI: VI[ft] = VI[fs] + imm5
-      const ft_ = (ins >>> 16) & 0xF;
-      const fs_ = (ins >>> 11) & 0xF;
-      const imm5 = (ins >>> 25) & 0x7F;
+    if (op === 0x31) {
+      const ft_ = (ins >>> 16) & 0xF, fs_ = (ins >>> 11) & 0xF, imm5 = (ins >>> 25) & 0x7F;
       if (ft_ !== 0) this.vi[ft_] = (this.vi[fs_] + imm5) >>> 0;
       return [0, 0, 0, 0];
     }
-    if (op === 0x32) { // ISUBIU: VI[ft] = VI[fs] - imm5
-      const ft_ = (ins >>> 16) & 0xF;
-      const fs_ = (ins >>> 11) & 0xF;
-      const imm5 = (ins >>> 25) & 0x7F;
+    if (op === 0x32) {
+      const ft_ = (ins >>> 16) & 0xF, fs_ = (ins >>> 11) & 0xF, imm5 = (ins >>> 25) & 0x7F;
       if (ft_ !== 0) this.vi[ft_] = (this.vi[fs_] - imm5) >>> 0;
       return [0, 0, 0, 0];
     }
-    if (op === 0x33) { // VIAND
-      const fd = (ins >>> 6) & 0xF;
-      const fs_ = (ins >>> 11) & 0xF;
-      const ft_ = (ins >>> 16) & 0xF;
+    if (op === 0x33) {
+      const fd = (ins >>> 6) & 0xF, fs_ = (ins >>> 11) & 0xF, ft_ = (ins >>> 16) & 0xF;
       if (fd !== 0) this.vi[fd] = (this.vi[fs_] & this.vi[ft_]) >>> 0;
       return [0, 0, 0, 0];
     }
-    if (op === 0x34) { // VIOR
-      const fd = (ins >>> 6) & 0xF;
-      const fs_ = (ins >>> 11) & 0xF;
-      const ft_ = (ins >>> 16) & 0xF;
+    if (op === 0x34) {
+      const fd = (ins >>> 6) & 0xF, fs_ = (ins >>> 11) & 0xF, ft_ = (ins >>> 16) & 0xF;
       if (fd !== 0) this.vi[fd] = (this.vi[fs_] | this.vi[ft_]) >>> 0;
       return [0, 0, 0, 0];
     }
 
-    // === C1: branches (actualizan this.pc) ===
-    // Todos los branches interpretan imm11 como signed offset: PC = PC + 1 + imm11
-    if (op === 0x40) { // B
+    // Branches (0x35-0x3E) — opcodes ahora caben en 6 bits
+    if (op === 0x35) { // B
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
       this.pc = this.pc + 1 + signed;
       return [0, 0, 0, 0];
     }
-    if (op === 0x41) { // BAL (branch and link): VI[it] = PC+1; PC += 1+imm11
+    if (op === 0x36) { // BAL
       const it_ = (ins >>> 16) & 0xF;
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
@@ -199,56 +180,53 @@ const VU = {
       this.pc = this.pc + 1 + signed;
       return [0, 0, 0, 0];
     }
-    if (op === 0x42) { // JR: PC = VI[is] (en word units)
+    if (op === 0x37) { // JR
       const is_ = (ins >>> 11) & 0xF;
       this.pc = this.vi[is_] >>> 0;
       return [0, 0, 0, 0];
     }
-    if (op === 0x43) { // JALR: VI[it] = PC+1; PC = VI[is]
-      const it_ = (ins >>> 16) & 0xF;
-      const is_ = (ins >>> 11) & 0xF;
+    if (op === 0x38) { // JALR
+      const it_ = (ins >>> 16) & 0xF, is_ = (ins >>> 11) & 0xF;
       if (it_ !== 0) this.vi[it_] = (this.pc + 1) >>> 0;
       this.pc = this.vi[is_] >>> 0;
       return [0, 0, 0, 0];
     }
-    if (op === 0x44) { // IBEQ: if VI[it] == VI[is], branch
-      const it_ = (ins >>> 16) & 0xF;
-      const is_ = (ins >>> 11) & 0xF;
+    if (op === 0x39) { // IBEQ
+      const it_ = (ins >>> 16) & 0xF, is_ = (ins >>> 11) & 0xF;
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
       if (this.vi[it_] === this.vi[is_]) this.pc = this.pc + 1 + signed;
       return [0, 0, 0, 0];
     }
-    if (op === 0x45) { // IBNE: if VI[it] != VI[is], branch
-      const it_ = (ins >>> 16) & 0xF;
-      const is_ = (ins >>> 11) & 0xF;
+    if (op === 0x3A) { // IBNE
+      const it_ = (ins >>> 16) & 0xF, is_ = (ins >>> 11) & 0xF;
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
       if (this.vi[it_] !== this.vi[is_]) this.pc = this.pc + 1 + signed;
       return [0, 0, 0, 0];
     }
-    if (op === 0x46) { // IBLTZ: if signed(VI[is]) < 0
+    if (op === 0x3B) { // IBLTZ
       const is_ = (ins >>> 11) & 0xF;
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
       if ((this.vi[is_] | 0) < 0) this.pc = this.pc + 1 + signed;
       return [0, 0, 0, 0];
     }
-    if (op === 0x47) { // IBGTZ: if signed(VI[is]) > 0
+    if (op === 0x3C) { // IBGTZ
       const is_ = (ins >>> 11) & 0xF;
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
       if ((this.vi[is_] | 0) > 0) this.pc = this.pc + 1 + signed;
       return [0, 0, 0, 0];
     }
-    if (op === 0x48) { // IBLEZ: if signed(VI[is]) <= 0
+    if (op === 0x3D) { // IBLEZ
       const is_ = (ins >>> 11) & 0xF;
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
       if ((this.vi[is_] | 0) <= 0) this.pc = this.pc + 1 + signed;
       return [0, 0, 0, 0];
     }
-    if (op === 0x49) { // IBGEZ: if signed(VI[is]) >= 0
+    if (op === 0x3E) { // IBGEZ
       const is_ = (ins >>> 11) & 0xF;
       const imm11 = (ins >>> 21) & 0x7FF;
       const signed = (imm11 & 0x400) ? (imm11 - 0x800) : imm11;
@@ -256,22 +234,21 @@ const VU = {
       return [0, 0, 0, 0];
     }
 
-    // === C2: XGKICK (VU1.mem → GIF PATH2) ===
-    if (op === 0x50) { // XGKICK: addr = VI[is], lee GIF packet y lo envía a GS
+    // XGKICK (0x3F)
+    if (op === 0x3F) {
       const is_ = (ins >>> 11) & 0xF;
       const addr = this.vi[is_];
-      if (this.log) this.log('  VU1 XGKICK: addr=0x' + addr.toString(16) + ' (VI[' + is_ + '])');
+      if (this.log) this.log('  VU1 XGKICK: addr=0x' + (addr>>>0).toString(16) + ' (VI[' + is_ + '])');
       if (this.onXGKick) this.onXGKick(addr);
       return [0, 0, 0, 0];
     }
 
-    // === Operaciones vectoriales (upper) ===
+    // Vector ops (0x28-0x2F + others)
     const fd = (ins >>> 6) & 0x1F;
     const fs = (ins >>> 11) & 0x1F;
     const ft = (ins >>> 16) & 0x1F;
     const dest = (ins >>> 21) & 0xF;
-    const a = this.readVF(fs);
-    const b = this.readVF(ft);
+    const a = this.readVF(fs), b = this.readVF(ft);
     let r = [0, 0, 0, 0];
     switch (op) {
       case 0x28: r = add4(a, b); break;
@@ -302,7 +279,6 @@ const VU = {
     return r;
   },
 
-  // Ejecuta microcódigo desde startPC (en word units), hasta maxSteps
   run(startPC, maxSteps) {
     this.pc = startPC || 0;
     const max = maxSteps || 1024;
