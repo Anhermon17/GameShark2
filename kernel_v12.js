@@ -62,164 +62,57 @@ function createKernel(cpu, log) {
   const word = (a) => cpu.dv.getInt32(cpu.phys(a, 4), true);
   const uword = (a) => cpu.dv.getUint32(cpu.phys(a, 4), true);
 
-  const vif1 = {
-    base: 0, ofst: 0, itop: 0, mode: 0, mask: 0, row: 0, col: 0, cycl: 0,
-    nloop: 0, pendingUnpack: null, pendingDirect: null, pendingValueCommand: null,
-  };
-
-  function vif1ExecCommand(cmd) {
-    const baseCmd = cmd & 0x7F;
-    switch (baseCmd) {
-      case 0x00: break;
-      case 0x01: vif1.cycl = cmd; break;
-      case 0x02: vif1.itop = cmd; break;
-      case 0x03: vif1.mode = cmd & 3; break;
-      case 0x04: vif1.mask = cmd; break;
-      case 0x05: vif1.row = cmd; break;
-      case 0x06: vif1.col = cmd; break;
-      case 0x08: case 0x09: vif1.itop = cmd; break;
-      case 0x10: log('  VIF1 FLUSH'); break;
-      case 0x11: log('  VIF1 FLUSHEND'); break;
-      case 0x13: {
-        log('  VIF1 MSCAL');
-        if (typeof VU1 !== 'undefined' && VU1.run) {
-          VU1.run(0, 1024);
+  // VIFcodes reales: CMD 31-24, NUM 23-16, IMM 15-0.
+  const vif = {};
+  const vifReset = () => Object.assign(vif, { left: 0, sink: null, cl: 1, wl: 1, base: 0, ofst: 0, tops: 0, dbf: 0 });
+  vifReset();
+  const take = (n, fn) => { vif.left = n; vif.sink = fn; };
+  function unpack(cmd, num, imm) {
+    const vn = ((cmd >>> 2) & 3) + 1, bits = 32 >>> (cmd & 3), n = num || 256;
+    if (bits < 8) throw new Error('VIF V4-5 no implementado');
+    const addr = (imm & 0x3FF) + (imm & 0x8000 ? vif.tops : 0), usn = imm & 0x4000;
+    const words = Math.ceil(n * vn * bits / 32), buf = new DataView(new ArrayBuffer(words * 4));
+    let i = 0;
+    take(words, (w) => {
+      buf.setUint32(i++ * 4, w, true);
+      if (i < words) return;
+      for (let v = 0; v < n; v++) {
+        const q = vif.cl >= vif.wl ? addr + vif.cl * (v / vif.wl | 0) + v % vif.wl : addr + v;
+        for (let c = 0; c < 4; c++) {
+          const e = vn === 1 ? 0 : c;
+          if (e >= vn) continue;
+          const o = (v * vn + e) * (bits / 8);
+          const val = bits === 32 ? buf.getUint32(o, true)
+            : bits === 16 ? (usn ? buf.getUint16(o, true) : buf.getInt16(o, true))
+            : (usn ? buf.getUint8(o) : buf.getInt8(o));
+          VU1.memWrite(q * 16 + c * 4, val >>> 0, 4);
         }
-        break;
       }
-      case 0x14: {
-        log('  VIF1 MSCALF');
-        if (typeof VU1 !== 'undefined' && VU1.run) {
-          const startPC = ((VU1.vi[1] || 0) * 2) | 0;
-          VU1.run(startPC, 1024);
-        }
-        break;
-      }
-      case 0x15: break;
-      default: break;
-    }
+    });
   }
-
-  function vif1StartUnpack(cmd) {
-    const flg = cmd & 3, vn = (cmd >>> 2) & 3, mask = (cmd >>> 4) & 1, num = (cmd >>> 8) & 0xFF;
-    const nloop = vif1.nloop === 0 ? 1 : vif1.nloop;
-    const elemSize = flg === 0 ? 4 : (flg === 1 ? 2 : 1);
-    const numElems = vn === 0 ? 1 : (vn === 1 ? 2 : (vn === 2 ? 3 : 4));
-    const count = num === 0 ? 256 : num;
-    const totalBytes = nloop * count * numElems * elemSize;
-    const totalWords = Math.ceil(totalBytes / 4);
-    const fmtName = ['S', 'V2', 'V3', 'V4'][vn] + '-' + [32, 16, 8][flg];
-    vif1.pendingUnpack = {
-      cmd, flg, vn, mask, num, nloop, elemSize, numElems, count,
-      buf: [], remaining: totalWords, totalBytes, fmtName,
-    };
-    log('  VIF1 UNPACK start: cmd=' + hx(cmd) + ' (' + fmtName + ') NLOOP=' + nloop +
-        ' NUM=' + count + ' → ' + totalBytes + ' bytes (' + totalWords + ' words)');
-  }
-
-  function vif1ExecUnpack() {
-    const pu = vif1.pendingUnpack;
-    if (!pu) return;
-    const { nloop, elemSize, numElems, count, buf, fmtName } = pu;
-    const src = buf; let srcOff = 0;
-    if (typeof VU1 !== 'undefined' && VU1.mem) {
-      for (let iter = 0; iter < nloop; iter++) {
-        let addr = (vif1.base + vif1.ofst) & (VU1.memSize - 1);
-        for (let v = 0; v < count; v++) {
-          for (let e = 0; e < numElems; e++) {
-            let val32;
-            if (elemSize === 4) {
-              val32 = (src[srcOff] | (src[srcOff+1] << 8) | (src[srcOff+2] << 16) | (src[srcOff+3] << 24)) >>> 0;
-              srcOff += 4;
-            } else if (elemSize === 2) {
-              const val16 = src[srcOff] | (src[srcOff+1] << 8);
-              val32 = (val16 & 0x8000) ? ((val16 | 0xFFFF0000) >>> 0) : val16;
-              srcOff += 2;
-            } else {
-              const val8 = src[srcOff];
-              val32 = (val8 & 0x80) ? ((val8 | 0xFFFFFF00) >>> 0) : val8;
-              srcOff += 1;
-            }
-            VU1.mem[(addr + e*4) & (VU1.memSize - 1)]     = val32 & 0xFF;
-            VU1.mem[(addr + e*4 + 1) & (VU1.memSize - 1)] = (val32 >>> 8) & 0xFF;
-            VU1.mem[(addr + e*4 + 2) & (VU1.memSize - 1)] = (val32 >>> 16) & 0xFF;
-            VU1.mem[(addr + e*4 + 3) & (VU1.memSize - 1)] = (val32 >>> 24) & 0xFF;
-          }
-          addr = (addr + numElems * 4) & (VU1.memSize - 1);
-        }
-        vif1.ofst += count * numElems * 4;
-      }
-    }
-    log('  VIF1 UNPACK done: ' + fmtName + ' ' + nloop + ' × ' + count + ' × ' + numElems + ' elems, ofst→' + hx(vif1.ofst));
-    vif1.pendingUnpack = null;
-  }
-
-  function vif1StartDirect(cmd) {
-    const num = (cmd >>> 8) & 0xFF;
-    const count = num === 0 ? 256 : num;
-    vif1.pendingDirect = { cmd, count, buf: [], remaining: count, isHL: (cmd & 1) === 1 };
-    log('  VIF1 DIRECT' + ((cmd & 1) ? 'HL' : '') + ' start: count=' + count + ' words');
-  }
-
-  function vif1ExecDirect() {
-    const pd = vif1.pendingDirect;
-    if (!pd) return;
-    if (typeof VU1 !== 'undefined' && VU1.mem) {
-      let addr = (vif1.base + vif1.ofst) & (VU1.memSize - 1);
-      for (let i = 0; i < pd.buf.length; i++) {
-        const w = pd.buf[i];
-        VU1.mem[(addr + 0) & (VU1.memSize - 1)] = w & 0xFF;
-        VU1.mem[(addr + 1) & (VU1.memSize - 1)] = (w >>> 8) & 0xFF;
-        VU1.mem[(addr + 2) & (VU1.memSize - 1)] = (w >>> 16) & 0xFF;
-        VU1.mem[(addr + 3) & (VU1.memSize - 1)] = (w >>> 24) & 0xFF;
-        addr = (addr + 4) & (VU1.memSize - 1);
-      }
-      vif1.ofst += pd.buf.length * 4;
-    }
-    log('  VIF1 DIRECT done: ' + pd.buf.length + ' words, ofst→' + hx(vif1.ofst));
-    vif1.pendingDirect = null;
-  }
-
   function vif1ReceiveWord(w) {
-    if (vif1.pendingValueCommand !== null) {
-      if (vif1.pendingValueCommand === 0x17) { vif1.base = w >>> 0; vif1.ofst = 0; log('  VIF1 BASE (cmd)=0x' + (w>>>0).toString(16)); }
-      else if (vif1.pendingValueCommand === 0x18) { vif1.ofst = w >>> 0; log('  VIF1 OFST (cmd)=0x' + (w>>>0).toString(16)); }
-      vif1.pendingValueCommand = null;
-      return;
+    if (vif.left) { vif.left--; vif.sink(w >>> 0); return; }
+    const cmd = (w >>> 24) & 0x7F, num = (w >>> 16) & 0xFF, imm = w & 0xFFFF;
+    if (cmd >= 0x60) return unpack(cmd, num, imm);
+    switch (cmd) {
+      case 0x00: case 0x04: case 0x05: case 0x06: case 0x07: case 0x10: case 0x11: case 0x13: break;
+      case 0x01: vif.cl = imm & 0xFF; vif.wl = imm >>> 8; break;
+      case 0x02: vif.ofst = imm & 0x3FF; vif.tops = vif.base; vif.dbf = 0; break;
+      case 0x03: vif.base = imm & 0x3FF; break;
+      case 0x14: case 0x15: case 0x17:
+        VU1.top = vif.tops; vif.dbf ^= 1; vif.tops = vif.base + vif.dbf * vif.ofst;
+        VU1.run(cmd === 0x17 ? VU1.pc : imm, 65536); break;
+      case 0x20: take(1, () => {}); break;
+      case 0x30: case 0x31: take(4, () => {}); break;
+      case 0x4A: { let at = imm * 8; take((num || 256) * 2, (x) => { new DataView(VU1.micro.buffer).setUint32(at % VU1.micro.length, x, true); at += 4; }); break; }
+      case 0x50: case 0x51: take((imm || 65536) * 4, (x) => GS.writeGif(0x60, x)); break;
+      default: throw new Error('VIFcode no implementado: 0x' + cmd.toString(16));
     }
-    if (vif1.pendingUnpack) {
-      vif1.pendingUnpack.buf.push(w & 0xFF, (w >>> 8) & 0xFF, (w >>> 16) & 0xFF, (w >>> 24) & 0xFF);
-      vif1.pendingUnpack.remaining--;
-      if (vif1.pendingUnpack.remaining <= 0) vif1ExecUnpack();
-      return;
-    }
-    if (vif1.pendingDirect) {
-      vif1.pendingDirect.buf.push(w >>> 0);
-      vif1.pendingDirect.remaining--;
-      if (vif1.pendingDirect.remaining <= 0) vif1ExecDirect();
-      return;
-    }
-    const baseCmd = w & 0x7F;
-    if (baseCmd >= 0x60) vif1StartUnpack(w);
-    else if (baseCmd === 0x50 || baseCmd === 0x51) vif1StartDirect(w);
-    else if (baseCmd === 0x17 || baseCmd === 0x18) vif1.pendingValueCommand = baseCmd;
-    else vif1ExecCommand(w);
   }
 
-  function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
-    if (ch === 2) {
-      log('  GIF word 0x' + (w0>>>0).toString(16).padStart(8,'0'));
-      log('  GIF word 0x' + (w1>>>0).toString(16).padStart(8,'0'));
-      log('  GIF word 0x' + (w2>>>0).toString(16).padStart(8,'0'));
-      log('  GIF word 0x' + (w3>>>0).toString(16).padStart(8,'0'));
-      if (typeof GS !== 'undefined' && GS.writeGif) {
-        GS.writeGif(0x60, w0); GS.writeGif(0x60, w1);
-        GS.writeGif(0x60, w2); GS.writeGif(0x60, w3);
-      }
-    } else if (ch === 1) {
-      vif1ReceiveWord(w0); vif1ReceiveWord(w1); vif1ReceiveWord(w2); vif1ReceiveWord(w3);
-      k.vif1Stat = (k.vif1Stat + 1) >>> 0;
-    }
+  function dmacSendToPeripheral(ch, ...words) {
+    if (ch === 2) for (const w of words) GS.writeGif(0x60, w);
+    else if (ch === 1) words.forEach((w) => vif1ReceiveWord(w));
   }
 
   function dmacTransfer(ch) {
@@ -241,39 +134,19 @@ function createKernel(cpu, log) {
       log('  DMAC ch' + ch + ': normal completada, QWC=' + qwc);
       return true;
     }
-    const tagAddr = (c.tadr !== 0 ? c.tadr : c.madr) >>> 0;
-    const tagLo = cpu.dv.getUint32(tagAddr, true), tagHi = cpu.dv.getUint32(tagAddr + 4, true);
-    const qwc = tagLo & 0xFFFF, id = (tagLo >>> 28) & 7, irq = (tagLo >>> 31) & 1, addr = tagHi;
-    log('  DMAC ch' + ch + ' chain: ID=' + id + ' QWC=' + qwc + ' ADDR=' + hx(addr));
-    const transferFrom = (dataAddr, count) => {
-      for (let i = 0; i < count; i++) {
-        const base = dataAddr + i * 16;
-        dmacSendToPeripheral(ch,
-          cpu.dv.getUint32(base + 0, true), cpu.dv.getUint32(base + 4, true),
-          cpu.dv.getUint32(base + 8, true), cpu.dv.getUint32(base + 12, true));
-      }
-    };
-    switch (id) {
-      case TAG_ID.END:
-        c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
-        if (irq) k.intr |= (1 << ch); return true;
-      case TAG_ID.CNT: if (qwc > 0) { transferFrom(c.madr, qwc); c.madr = (c.madr + qwc * 16) >>> 0; } c.tadr = addr; break;
-      case TAG_ID.NEXT: if (qwc > 0) { transferFrom(addr, qwc); c.tadr = (addr + qwc * 16) >>> 0; } else c.tadr = addr; break;
-      case TAG_ID.REF: case TAG_ID.REFS:
-        if (qwc > 0) transferFrom(addr, qwc);
-        if (id === TAG_ID.REF) c.tadr = (addr + qwc * 16) >>> 0;
-        else { if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
-               else { c.active = false; c.chcr &= ~CHCR.STR; return true; } }
-        break;
-      case TAG_ID.CALL: c.chainStack.push((tagAddr + 16) >>> 0); c.tadr = addr; break;
-      case TAG_ID.RET: if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
-        else { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); return true; } break;
-      case TAG_ID.REFE: if (qwc > 0) transferFrom(addr, qwc);
-        c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
-        if (irq) k.intr |= (1 << ch); return true;
-      default: c.active = false; c.chcr &= ~CHCR.STR; return true;
-    }
-    return false;
+    const tag = c.tadr >>> 0, lo = cpu.dv.getUint32(tag, true), addr = cpu.dv.getUint32(tag + 4, true) & 0x1FFFFFF0;
+    const qwc = lo & 0xFFFF, id = (lo >>> 28) & 7, next = tag + 16;
+    const data = (id === 0 || id === 3 || id === 4) ? addr : next;
+    if (ch === 1 && (c.chcr & 0x40)) { vif1ReceiveWord(cpu.dv.getUint32(tag + 8, true)); vif1ReceiveWord(cpu.dv.getUint32(tag + 12, true)); }
+    for (let i = 0; i < qwc * 16; i += 16) dmacSendToPeripheral(ch, ...[0, 4, 8, 12].map((o) => cpu.dv.getUint32(data + i + o, true)));
+    let end = id === 0 || id === 7 || !!((lo >>> 31) && (c.chcr & 0x80));
+    if (id === 1) c.tadr = next + qwc * 16;
+    else if (id === 2) c.tadr = addr;
+    else if (id === 3 || id === 4) c.tadr = next;
+    else if (id === 5) { c.chainStack.push(next + qwc * 16); c.tadr = addr; }
+    else if (id === 6) { if (c.chainStack.length) c.tadr = c.chainStack.pop(); else end = true; }
+    if (end) { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); }
+    return end;
   }
 
   function onHwWrite(off, v) {
@@ -289,7 +162,7 @@ function createKernel(cpu, log) {
             c.active = true;
             log('  DMAC ch' + ch + ': START CHCR=' + hx(v) + ' MADR=' + hx(c.madr) + ' QWC=' + hx(c.qwc));
             let done = false, iter = 0;
-            while (!done && iter < 1000) { done = dmacTransfer(ch); iter++; }
+            while (!done && iter < 65536) { done = dmacTransfer(ch); iter++; }
           }
         } else if (rel === 0x10) c.madr = v >>> 0;
         else if (rel === 0x20) c.qwc = v >>> 0;
@@ -301,9 +174,6 @@ function createKernel(cpu, log) {
     }
     if (off === DMAC.CTRL) { k.dmacCtrl = v >>> 0; return; }
     if (off === DMAC.STAT) { k.dmacStat &= ~v; return; }
-    if (off === HW.VIF1_NUM)  { vif1.nloop = v & 0xFF; log('  VIF1_NUM (NLOOP) = ' + vif1.nloop); return; }
-    if (off === HW.VIF1_BASE) { vif1.base = v >>> 0; vif1.ofst = 0; log('  VIF1_BASE = ' + hx(v)); return; }
-    if (off === HW.VIF1_OFST) { vif1.ofst = v >>> 0; log('  VIF1_OFST = ' + hx(v)); return; }
     if (off === HW.INTC_STAT) k.intr &= ~v;
     else if (off === HW.INTC_MASK) k.intrMask = v;
     else if (off === HW.GS_CSR) k.gsCsr = v;
@@ -324,8 +194,8 @@ function createKernel(cpu, log) {
   cpu.write32 = function (addr, v) {
     const r = this.region(addr);
     if (r.kind === 'hw') {
-      if (r.off >= 0x3000 && r.off < 0x3100) {
-        if (typeof GS !== 'undefined' && GS.writeGif) GS.writeGif(r.off - 0x3000, v);
+      if (r.off >= 0x6000 && r.off < 0x6010) {
+        if (typeof GS !== 'undefined' && GS.writeGif) GS.writeGif(0x60, v);
       } else if (r.off >= 0x12000 && r.off < 0x14000) {
         if (typeof GS !== 'undefined' && GS.writePriv) GS.writePriv(r.off - 0x12000, v);
         onHwWrite(r.off, v);
@@ -333,7 +203,9 @@ function createKernel(cpu, log) {
         onHwWrite(r.off, v);
       }
     }
-    return origWrite32(addr, v);
+    origWrite32(addr, v);
+    const ch = r.kind === 'hw' ? DMAC.CH_BASES.indexOf(r.off) : -1;
+    if (ch >= 0) origWrite32(addr, k.dmacCh[ch].chcr);
   };
 
   function saveCurrent() {
@@ -441,7 +313,7 @@ function createKernel(cpu, log) {
     const f = H[n];
     if (!f) throw new Error('Syscall sin implementar: 0x' + n.toString(16) + ' ' + name);
     f();
-    log('[syscall 0x' + n.toString(16) + ' ' + name + '] → v0 = ' + hx(c.get(2)));
+    if ((k.nsys = (k.nsys | 0) + 1) <= 200) log('[syscall 0x' + n.toString(16) + ' ' + name + '] → v0 = ' + hx(c.get(2)));
   }
 
   return {
@@ -462,10 +334,8 @@ function createKernel(cpu, log) {
         c.active = false; c.chainStack = [];
       });
       SCHED.threads.length = 0; SCHED.current = null;
-      vif1.base = 0; vif1.ofst = 0; vif1.itop = 0; vif1.mode = 0;
-      vif1.nloop = 0; vif1.pendingUnpack = null; vif1.pendingDirect = null;
-      vif1.pendingValueCommand = null;
-      if (typeof VU1 !== 'undefined' && VU1.mem) VU1.mem.fill(0);
+      vifReset(); k.nsys = 0;
+      if (typeof VU1 !== 'undefined' && VU1.mem) VU1.reset();
     },
     state() { return k; },
     dmacState() {
