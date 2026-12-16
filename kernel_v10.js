@@ -1,5 +1,5 @@
-// Kernel HLE v9 — encoding VIF correcto (FLG bits 0-1, VN bits 2-3 con 0=S..3=V4),
-// 8-bit UNPACK, NLOOP, fix GIF 0x3000-0x3100.
+// Kernel HLE v10 — añade DIRECT/DIRECTHL (0x50/0x51) además de VIF1 UNPACK
+// NLOOP + 16/8-bit + fix GIF 0x3000-0x3100.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -38,7 +38,7 @@ const CHCR = { DIR_FROMMEM: 1, MOD_NORMAL: 0, MOD_CHAIN: 1, MOD_ILEAVE: 2, STR: 
 const TAG_ID = { REFE: 0, CNTS: 0, CNT: 1, NEXT: 2, REF: 3, REFS: 4, CALL: 5, RET: 6, END: 7 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v9.js CARGADO — FLG/VN encoding correcto + 8-bit UNPACK + NLOOP]');
+  log('[kernel_v10.js CARGADO — DIRECT/DIRECTHL + NLOOP + 16/8-bit UNPACK]');
 
   const k = {
     sp: 0, heapEnd: 0, imr: 0n, nextId: 1, semas: new Map(), threads: new Map(),
@@ -66,6 +66,7 @@ function createKernel(cpu, log) {
     base: 0, ofst: 0, itop: 0, mode: 0, mask: 0, row: 0, col: 0, cycl: 0,
     nloop: 0,
     pendingUnpack: null,
+    pendingDirect: null,
     pendingValueCommand: null,
   };
 
@@ -109,23 +110,22 @@ function createKernel(cpu, log) {
     }
   }
 
+  // --- UNPACK ---
   function vif1StartUnpack(cmd) {
     const flg = cmd & 3;
     const vn = (cmd >>> 2) & 3;
     const mask = (cmd >>> 4) & 1;
     const num = (cmd >>> 8) & 0xFF;
-
     const nloop = vif1.nloop === 0 ? 1 : vif1.nloop;
     const elemSize = flg === 0 ? 4 : (flg === 1 ? 2 : 1);
     const numElems = vn === 0 ? 1 : (vn === 1 ? 2 : (vn === 2 ? 3 : 4));
     const count = num === 0 ? 256 : num;
     const totalBytes = nloop * count * numElems * elemSize;
     const totalWords = Math.ceil(totalBytes / 4);
-
     const fmtName = ['S', 'V2', 'V3', 'V4'][vn] + '-' + [32, 16, 8][flg];
     vif1.pendingUnpack = {
       cmd, flg, vn, mask, num, nloop, elemSize, numElems, count,
-      buf: [], remaining: totalWords, totalBytes,
+      buf: [], remaining: totalWords, totalBytes, fmtName,
     };
     log('  VIF1 UNPACK start: cmd=' + hx(cmd) + ' (' + fmtName + ') NLOOP=' + nloop +
         ' NUM=' + count + ' mask=' + mask + ' → ' + totalBytes + ' bytes (' + totalWords + ' words)');
@@ -134,11 +134,9 @@ function createKernel(cpu, log) {
   function vif1ExecUnpack() {
     const pu = vif1.pendingUnpack;
     if (!pu) return;
-    const { nloop, elemSize, numElems, count, buf, vn, flg } = pu;
+    const { nloop, elemSize, numElems, count, buf, vn, flg, fmtName } = pu;
     const src = buf;
     let srcOff = 0;
-    const fmtName = ['S', 'V2', 'V3', 'V4'][vn] + '-' + [32, 16, 8][flg];
-
     if (typeof VU1 !== 'undefined' && VU1.mem) {
       for (let iter = 0; iter < nloop; iter++) {
         let addr = (vif1.base + vif1.ofst) & (VU1.memSize - 1);
@@ -173,6 +171,40 @@ function createKernel(cpu, log) {
     vif1.pendingUnpack = null;
   }
 
+  // --- DIRECT / DIRECTHL ---
+  // cmd = 0x50 (DIRECT) o 0x51 (DIRECTHL), num en bits 8-15
+  // A continuación llegan `num` words que se escriben directamente en VU1.mem (32-bit LE) en BASE+OFST
+  function vif1StartDirect(cmd) {
+    const num = (cmd >>> 8) & 0xFF;
+    const count = num === 0 ? 256 : num;
+    vif1.pendingDirect = {
+      cmd, count, buf: [], remaining: count,
+      isHL: (cmd & 1) === 1,
+    };
+    log('  VIF1 DIRECT' + ((cmd & 1) ? 'HL' : '') + ' start: cmd=' + hx(cmd) +
+        ' count=' + count + ' words (' + (count * 4) + ' bytes)');
+  }
+
+  function vif1ExecDirect() {
+    const pd = vif1.pendingDirect;
+    if (!pd) return;
+    if (typeof VU1 !== 'undefined' && VU1.mem) {
+      let addr = (vif1.base + vif1.ofst) & (VU1.memSize - 1);
+      for (let i = 0; i < pd.buf.length; i++) {
+        const w = pd.buf[i];
+        VU1.mem[(addr + 0) & (VU1.memSize - 1)] = w & 0xFF;
+        VU1.mem[(addr + 1) & (VU1.memSize - 1)] = (w >>> 8) & 0xFF;
+        VU1.mem[(addr + 2) & (VU1.memSize - 1)] = (w >>> 16) & 0xFF;
+        VU1.mem[(addr + 3) & (VU1.memSize - 1)] = (w >>> 24) & 0xFF;
+        addr = (addr + 4) & (VU1.memSize - 1);
+      }
+      vif1.ofst += pd.buf.length * 4;
+    }
+    log('  VIF1 DIRECT' + (pd.isHL ? 'HL' : '') + ' done: ' + pd.buf.length +
+        ' words → VU1.mem, ofst→' + hx(vif1.ofst));
+    vif1.pendingDirect = null;
+  }
+
   function vif1ReceiveWord(w) {
     if (vif1.pendingValueCommand !== null) {
       if (vif1.pendingValueCommand === 0x17) {
@@ -193,9 +225,17 @@ function createKernel(cpu, log) {
       if (vif1.pendingUnpack.remaining <= 0) vif1ExecUnpack();
       return;
     }
+    if (vif1.pendingDirect) {
+      vif1.pendingDirect.buf.push(w >>> 0);
+      vif1.pendingDirect.remaining--;
+      if (vif1.pendingDirect.remaining <= 0) vif1ExecDirect();
+      return;
+    }
     const baseCmd = w & 0x7F;
     if (baseCmd >= 0x60) {
       vif1StartUnpack(w);
+    } else if (baseCmd === 0x50 || baseCmd === 0x51) {
+      vif1StartDirect(w);
     } else if (baseCmd === 0x17 || baseCmd === 0x18) {
       vif1.pendingValueCommand = baseCmd;
     } else {
@@ -463,7 +503,7 @@ function createKernel(cpu, log) {
 
   return {
     handler, HW, DMAC, schedule,
-    version: 'v9',
+    version: 'v10',
     reset() {
       Object.assign(k, {
         sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
@@ -480,7 +520,8 @@ function createKernel(cpu, log) {
       });
       SCHED.threads.length = 0; SCHED.current = null;
       vif1.base = 0; vif1.ofst = 0; vif1.itop = 0; vif1.mode = 0;
-      vif1.nloop = 0; vif1.pendingUnpack = null; vif1.pendingValueCommand = null;
+      vif1.nloop = 0; vif1.pendingUnpack = null;
+      vif1.pendingDirect = null; vif1.pendingValueCommand = null;
       if (typeof VU1 !== 'undefined' && VU1.mem) VU1.mem.fill(0);
     },
     state() { return k; },
@@ -498,4 +539,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-  }
+        }
