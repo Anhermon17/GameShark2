@@ -110,7 +110,7 @@ class R5900 {
   step() {
     const pc = this.pc;
     const physPc = pc & 0x1FFFFFFF;
-    if (physPc < 0x100) {
+    if (physPc < 0x40) {
       throw new Error(
         'Salto inválido a 0x' + hex(pc) +
         ' desde 0x' + hex(this.lastPc || 0) +
