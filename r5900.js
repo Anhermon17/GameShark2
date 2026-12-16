@@ -20,6 +20,8 @@ class R5900 {
     this.fcr31 = 0;
     this.fpcond = false;
     this.hi = 0; this.lo = 0;
+    this.hi1 = 0; this.lo1 = 0;
+    this.sa = 0;
     this.cop0 = new Uint32Array(32);
     this.cop0[12] = 0x70030C00;
     this.syscall = null;
@@ -33,6 +35,8 @@ class R5900 {
     this.fcr31 = 0;
     this.fpcond = false;
     this.hi = 0; this.lo = 0;
+    this.hi1 = 0; this.lo1 = 0;
+    this.sa = 0;
     this.pc = entry >>> 0;
     this.npc = (entry + 4) >>> 0;
     this.halted = false;
@@ -101,7 +105,9 @@ class R5900 {
 
   step() {
     const pc = this.pc;
-    if ((pc & 0x1FFFFFFF) < 0x80000) throw new Error('Salto inválido a 0x' + hex(pc) + ' (ra=0x' + hex(this.get(31)) + ', sp=0x' + hex(this.get(29)) + ')');
+    if ((pc & 0x1FFFFFFF) < 0x80000 && (pc & 0x1FFFFFFF) >= 0x00000) {
+      throw new Error('Salto inválido a 0x' + hex(pc) + ' (ra=0x' + hex(this.get(31)) + ', sp=0x' + hex(this.get(29)) + ')');
+    }
     const ins = this.read32(pc);
     this.pc = this.npc;
     this.npc = (this.npc + 4) >>> 0;
@@ -136,10 +142,10 @@ class R5900 {
       case 0x15: if (a !== b) this.npc = tgt; else this.annul(); break;
       case 0x16: if (a <= 0) this.npc = tgt; else this.annul(); break;
       case 0x17: if (a > 0) this.npc = tgt; else this.annul(); break;
-      case 0x1C: this.special2(ins, pc, rd, sh, a, b); break;
+      case 0x18: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
       case 0x19: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
       case 0x1A: case 0x1B: case 0x2C: case 0x2D: this.unaligned(op, (a + simm) >>> 0, rt); break;
-      case 0x27: this.set64(rt, BigInt(this.read32(a + simm) >>> 0)); break;
+      case 0x1C: this.special2(ins, pc, rd, sh, a, b); break;
       case 0x1E: { const e = (a + simm) & ~15; for (let i = 0; i < 4; i++) { const w = this.read32(e + 4 * i); if (rt) this.gpr[rt * 4 + i] = w; } break; }
       case 0x1F: { const e = (a + simm) & ~15; for (let i = 0; i < 4; i++) this.write32(e + 4 * i, this.gpr[rt * 4 + i]); break; }
       case 0x20: this.set(rt, (this.read8(a + simm) << 24) >> 24); break;
@@ -149,19 +155,20 @@ class R5900 {
       case 0x24: this.set(rt, this.read8(a + simm)); break;
       case 0x25: this.set(rt, this.read16(a + simm)); break;
       case 0x26: this.set(rt, this.lwr(a + simm, b)); break;
+      case 0x27: this.set64(rt, BigInt(this.read32(a + simm) >>> 0)); break;
       case 0x28: this.write8(a + simm, b); break;
       case 0x29: this.write16(a + simm, b); break;
       case 0x2A: this.swl(a + simm, b); break;
       case 0x2B: this.write32(a + simm, b); break;
       case 0x2E: this.swr(a + simm, b); break;
-      case 0x2F: break;
-      case 0x30: this.set(rt, this.read32(a + simm) | 0); break;
-      case 0x31: this.fpi[rt] = this.read32(a + simm); break;
-      case 0x33: break;
-      case 0x37: if (rt) { this.gpr[rt * 4] = this.read32(a + simm); this.gpr[rt * 4 + 1] = this.read32(a + simm + 4); } break;
-      case 0x38: this.write32(a + simm, b); break;
-      case 0x39: this.write32(a + simm, this.fpi[rt]); break;
-      case 0x3F: this.write32(a + simm, this.gpr[rt * 4]); this.write32(a + simm + 4, this.gpr[rt * 4 + 1]); break;
+      case 0x2F: break; // CACHE en R5900 (no-op seguro en emulación base)
+      case 0x30: this.set(rt, this.read32(a + simm) | 0); break; // LL
+      case 0x31: this.fpi[rt] = this.read32(a + simm); break; // LWC1
+      case 0x33: break; // PREF
+      case 0x37: if (rt) { this.gpr[rt * 4] = this.read32(a + simm); this.gpr[rt * 4 + 1] = this.read32(a + simm + 4); } break; // LD
+      case 0x38: this.write32(a + simm, b); break; // SC
+      case 0x39: this.write32(a + simm, this.fpi[rt]); break; // SWC1
+      case 0x3F: this.write32(a + simm, this.gpr[rt * 4]); this.write32(a + simm + 4, this.gpr[rt * 4 + 1]); break; // SD
       default: this.unimplemented(ins, pc);
     }
   }
@@ -170,7 +177,7 @@ class R5900 {
 
   read64m(e) { return BigInt(this.read32(e)) | (BigInt(this.read32(e + 4)) << 32n); }
   write64m(e, v) { this.write32(e, Number(v & 0xFFFFFFFFn)); this.write32(e + 4, Number((v >> 32n) & 0xFFFFFFFFn)); }
-  unaligned(op, ea, rt) { // LDL, LDR, SDL, SDR
+  unaligned(op, ea, rt) {
     const e = (ea & ~7) >>> 0, s = BigInt((ea & 7) * 8), M = 0xFFFFFFFFFFFFFFFFn, m = this.read64m(e), r = this.get64(rt);
     if (op === 0x1A) this.set64(rt, (r & (0x00FFFFFFFFFFFFFFn >> s)) | (m << (56n - s)));
     else if (op === 0x1B) this.set64(rt, (m >> s) | (r & ~(M >> s)));
@@ -183,11 +190,13 @@ class R5900 {
       case 0x00: if (a < 0) this.npc = tgt; break;
       case 0x01: if (a >= 0) this.npc = tgt; break;
       case 0x02: if (a < 0) this.npc = tgt; else this.annul(); break;
-      case 0x12: this.set(31, pc + 8); if (a < 0) this.npc = tgt; else this.annul(); break;
       case 0x03: if (a >= 0) this.npc = tgt; else this.annul(); break;
-      case 0x13: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; else this.annul(); break;
       case 0x10: this.set(31, pc + 8); if (a < 0) this.npc = tgt; break;
       case 0x11: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; break;
+      case 0x12: this.set(31, pc + 8); if (a < 0) this.npc = tgt; else this.annul(); break;
+      case 0x13: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; else this.annul(); break;
+      case 0x18: this.sa = a & 15; break; // MTSAB
+      case 0x19: this.sa = a & 15; break; // MTSAH
       default: break;
     }
   }
@@ -200,9 +209,6 @@ class R5900 {
       case 0x04: this.set(rd, b << (a & 31)); break;
       case 0x06: this.set(rd, b >>> (a & 31)); break;
       case 0x07: this.set(rd, b >> (a & 31)); break;
-      case 0x14: case 0x16: case 0x17: {
-        const x = this.get64((ins >>> 16) & 31), n = BigInt(a & 63), f = ins & 63;
-        this.set64(rd, f === 0x14 ? x << n : f === 0x16 ? x >> n : BigInt.asIntN(64, x) >> n); break; }
       case 0x08: this.npc = a >>> 0; break;
       case 0x09: this.set(rd, pc + 8); this.npc = a >>> 0; break;
       case 0x0A: if (b === 0) this.set(rd, a); break;
@@ -210,12 +216,16 @@ class R5900 {
       case 0x0C:
         if (!this.syscall) throw new Error('SYSCALL sin manejador en PC 0x' + hex(pc));
         this.syscall(this); break;
-      case 0x0D: break;
-      case 0x0F: break;
+      case 0x0D: break; // BREAK
+      case 0x0F: break; // SYNC
       case 0x10: this.set(rd, this.hi); break;
       case 0x11: this.hi = a; break;
       case 0x12: this.set(rd, this.lo); break;
       case 0x13: this.lo = a; break;
+      case 0x14: case 0x16: case 0x17: {
+        const x = this.get64((ins >>> 16) & 31), n = BigInt(a & 63), f = ins & 63;
+        this.set64(rd, f === 0x14 ? x << n : f === 0x16 ? x >> n : BigInt.asIntN(64, x) >> n); break;
+      }
       case 0x18: { const p = BigInt(a) * BigInt(b);
         this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break; }
       case 0x19: { const p = BigInt(a >>> 0) * BigInt(b >>> 0);
@@ -229,7 +239,8 @@ class R5900 {
         const s0 = (ins >>> 21) & 31, t0 = (ins >>> 16) & 31, f = ins & 63;
         for (let i = 0; i < 2; i++) { const x = this.gpr[s0 * 4 + i], y = this.gpr[t0 * 4 + i];
           if (rd) this.gpr[rd * 4 + i] = f === 0x24 ? x & y : f === 0x25 ? x | y : f === 0x26 ? x ^ y : ~(x | y); }
-        break; }
+        break;
+      }
       case 0x2A: this.set(rd, a < b ? 1 : 0); break;
       case 0x2B: this.set(rd, (a >>> 0) < (b >>> 0) ? 1 : 0); break;
       case 0x2C: case 0x2D: this.set64(rd, this.get64((ins >>> 21) & 31) + this.get64((ins >>> 16) & 31)); break;
@@ -266,7 +277,13 @@ class R5900 {
     switch (rs) {
       case 0x00: this.set(rt, this.cop0[rd] | 0); break;
       case 0x04: if (rd !== 0) this.cop0[rd] = this.get(rt) >>> 0; break;
-      case 0x10: if ((ins & 0x3F) === 0x18) this.npc = this.cop0[14] >>> 0; break;
+      case 0x10: {
+        const fn = ins & 0x3F;
+        if (fn === 0x18 || fn === 0x01 || fn === 0x02) { // ERET / TLBR / TLBWI
+          if (fn === 0x18) this.npc = (this.cop0[14] || this.pc) >>> 0;
+        }
+        break;
+      }
       default: break;
     }
   }
@@ -291,7 +308,7 @@ class R5900 {
 
   cop1Arith(ins, pc, rs, rt, rd, sh) {
     const fn = ins & 0x3F;
-    const a = this.fpr[rt], b = this.fpr[rd]; // a = ft, b = fs
+    const a = this.fpr[rt], b = this.fpr[rd];
     if (rs === 0x14) { if (fn === 0x20) this.fpr[sh] = this.fpi[rd]; return; }
     switch (fn) {
       case 0x00: this.fset(sh, a + b); break;
@@ -333,7 +350,6 @@ class R5900 {
             for (let i = 0; i < 128; i++) micro.push(VU0.memRead(addr + i * 4, 4));
             this.execVUMicro(micro);
           }
-        } else if (fn === 0x39) {
         }
         break;
       }
@@ -403,4 +419,4 @@ function loadBIOS(cpu, buf) {
   if (buf.byteLength !== BIOS_SIZE) throw new Error('La BIOS debe ser de 4 MB exactos (' + buf.byteLength + ')');
   cpu.bios.set(new Uint8Array(buf));
   return true;
-  }
+}
