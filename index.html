@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 11: C1+C2</title>
+<title>Emulador de PS2 — Hito 12: VU branches/XGKICK fix</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -32,7 +32,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 11: C1 (branches + integers + ILW/ISW) + C2 (XGKICK → GIF PATH2 → GS).</p>
+  <p>Hito 12: fix VU opcodes (branches 0x35-0x3E, XGKICK 0x3F) + C1 integers + C2 XGKICK.</p>
 
   <div class="row">
     <button class="btn primary" id="testtex" type="button">Textura</button>
@@ -80,8 +80,8 @@
 </div>
 
 <script src="r5900.js"></script>
-<script src="vu_v11.js"></script>
-<script src="kernel_v11.js"></script>
+<script src="vu_v12.js"></script>
+<script src="kernel_v12.js"></script>
 <script src="gs.js"></script>
 <script>
   const cpu = new R5900();
@@ -102,7 +102,7 @@
   GS.init($('canvas'), log);
   let reload = null;
 
-  // === C2: XGKICK callback — VU1.mem → GS via GIF PATH2 ===
+  // C2: XGKICK callback — VU1.mem → GS via GIF PATH2
   VU1.onXGKick = function(addr) {
     if (typeof GS === 'undefined' || !VU1.mem) return;
     log('  [XGKICK callback] VU1.mem[0x' + (addr>>>0).toString(16) + '] → GS');
@@ -127,8 +127,8 @@
   // Badge de versión
   const verSpan = document.getElementById('ver-kernel');
   const verBadge = document.getElementById('ver-badge');
-  if (kernel.version === 'v11') {
-    verSpan.textContent = 'v11 ✓'; verBadge.style.background = '#22c55e';
+  if (kernel.version === 'v12') {
+    verSpan.textContent = 'v12 ✓'; verBadge.style.background = '#22c55e';
   } else {
     verSpan.textContent = kernel.version || 'OLD';
     verBadge.style.background = '#ef4444';
@@ -183,7 +183,10 @@
     }
   }
 
-  // --- Prueba textura ---
+  // ============================================================
+  // TESTS
+  // ============================================================
+
   function loadTestTex() {
     const texBase = 0x00200000;
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
@@ -212,10 +215,9 @@
     cpu.reset(0x00100000); kernel.reset(); GS.resetState();
     GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
     log('[KERNEL VERSION] ' + kernel.version);
-    log('Prueba textura: damero 8x8. Pulsa Ejecutar.');
+    log('Prueba textura: damero 8x8.');
   }
 
-  // --- Prueba DMAC+GIF ---
   function loadTestDmac() {
     const pktAddr = 0x00300000;
     let p = pktAddr;
@@ -251,7 +253,6 @@
     log('Prueba DMAC+GIF.');
   }
 
-  // --- VIF tests (v9) ---
   function loadTestVifNloop() {
     const p = 0x400000;
     const prog = [];
@@ -336,7 +337,6 @@
     log('Prueba VIF 8-bit V4-8.');
   }
 
-  // --- DIRECT (C1) ---
   function loadTestDirect() {
     const p = 0x400000;
     const prog = [];
@@ -364,12 +364,11 @@
     log('Prueba DIRECT: cmd=0x350 (num=3) → VU1.mem[0..12].');
   }
 
-  // --- LQI/SQI (C1) ---
   function loadTestLqiSqi() {
     cpu.reset(0x00100000); kernel.reset(); GS.resetState();
     GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
     log('[KERNEL VERSION] ' + kernel.version);
-    log('Prueba LQI/SQI (ejecución directa de VU1.execLower).');
+    log('Prueba LQI/SQI (ejecución directa).');
 
     VU1.writeVF4(1, [1.0, 2.0, 3.0, 4.0]);
     VU1.vi[2] = 0x100;
@@ -390,101 +389,79 @@
     log('  ' + ((vf2[0]===10 && VU1.vi[3]===0x210) ? '✓ PASS' : '✗ FAIL'));
   }
 
-  // --- C1a: integer ops (VIADD, VIADDI, ILW, ISW) ---
   function loadTestC1Int() {
     cpu.reset(0x00100000); kernel.reset(); GS.resetState();
     GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
     log('[KERNEL VERSION] ' + kernel.version);
     log('=== C1a: integer ops ===');
 
-    // VIADD: VI[1] = VI[2] + VI[3]  (VI[2]=10, VI[3]=20)
     VU1.vi[2] = 10; VU1.vi[3] = 20;
     const ins_viadd = (3 << 16) | (2 << 11) | (1 << 6) | 0x30;
-    log('  VIADD ins=0x' + ins_viadd.toString(16) + '  (VI[1]=VI[2]+VI[3])');
     VU1.execLower(ins_viadd);
-    log('  VI[1]=' + VU1.vi[1] + ' (esperado 30) ' + (VU1.vi[1]===30?'✓':'✗'));
+    log('  VIADD: VI[1]=' + VU1.vi[1] + ' (esperado 30) ' + (VU1.vi[1]===30?'✓':'✗'));
 
-    // VIADDI: VI[4] = VI[5] + 7  (VI[5]=100)
     VU1.vi[5] = 100;
     const ins_viaddi = (7 << 25) | (4 << 16) | (5 << 11) | 0x31;
-    log('  VIADDI ins=0x' + ins_viaddi.toString(16) + '  (VI[4]=VI[5]+7)');
     VU1.execLower(ins_viaddi);
-    log('  VI[4]=' + VU1.vi[4] + ' (esperado 107) ' + (VU1.vi[4]===107?'✓':'✗'));
+    log('  VIADDI: VI[4]=' + VU1.vi[4] + ' (esperado 107) ' + (VU1.vi[4]===107?'✓':'✗'));
 
-    // ISUBIU: VI[6] = VI[7] - 3  (VI[7]=50)
     VU1.vi[7] = 50;
     const ins_isubiu = (3 << 25) | (6 << 16) | (7 << 11) | 0x32;
-    log('  ISUBIU ins=0x' + ins_isubiu.toString(16) + '  (VI[6]=VI[7]-3)');
     VU1.execLower(ins_isubiu);
-    log('  VI[6]=' + VU1.vi[6] + ' (esperado 47) ' + (VU1.vi[6]===47?'✓':'✗'));
+    log('  ISUBIU: VI[6]=' + VU1.vi[6] + ' (esperado 47) ' + (VU1.vi[6]===47?'✓':'✗'));
 
-    // VIAND: VI[8] = VI[9] & VI[10]  (VI[9]=0xF0, VI[10]=0x3C → 0x30)
     VU1.vi[9] = 0xF0; VU1.vi[10] = 0x3C;
     const ins_viand = (10 << 16) | (9 << 11) | (8 << 6) | 0x33;
     VU1.execLower(ins_viand);
-    log('  VIAND → VI[8]=0x' + VU1.vi[8].toString(16) + ' (esperado 0x30) ' + (VU1.vi[8]===0x30?'✓':'✗'));
+    log('  VIAND: VI[8]=0x' + VU1.vi[8].toString(16) + ' (esperado 0x30) ' + (VU1.vi[8]===0x30?'✓':'✗'));
 
-    // VIOR: VI[11] = VI[12] | VI[13]  (VI[12]=0x05, VI[13]=0xA0 → 0xA5)
     VU1.vi[12] = 0x05; VU1.vi[13] = 0xA0;
     const ins_vior = (13 << 16) | (12 << 11) | (11 << 6) | 0x34;
     VU1.execLower(ins_vior);
-    log('  VIOR → VI[11]=0x' + VU1.vi[11].toString(16) + ' (esperado 0xa5) ' + (VU1.vi[11]===0xA5?'✓':'✗'));
+    log('  VIOR: VI[11]=0x' + VU1.vi[11].toString(16) + ' (esperado 0xa5) ' + (VU1.vi[11]===0xA5?'✓':'✗'));
 
-    // ILW: VI[14] = mem[VI[is] * 2]  (word-addressed, 16-bit LE)
-    // mem[0x100] = 0x1234 (bytes 0x100=0x34, 0x101=0x12)
     VU1.memWrite(0x100, 0x1234, 2);
-    VU1.vi[15] = 0x80;  // byte addr = 0x80 * 2 = 0x100
+    VU1.vi[15] = 0x80;
     const ins_ilw = (14 << 16) | (15 << 11) | 0x24;
-    log('  ILW ins=0x' + ins_ilw.toString(16) + '  (VI[14]=mem[VI[15]*2], VI[15]=0x80 → byte 0x100)');
     VU1.execLower(ins_ilw);
-    log('  VI[14]=0x' + VU1.vi[14].toString(16) + ' (esperado 0x1234) ' + (VU1.vi[14]===0x1234?'✓':'✗'));
+    log('  ILW: VI[14]=0x' + VU1.vi[14].toString(16) + ' (esperado 0x1234) ' + (VU1.vi[14]===0x1234?'✓':'✗'));
 
-    // ISW: mem[VI[it] * 2] = VI[fs]  (16-bit trunc)
-    VU1.vi[1] = 0x100;  // byte addr 0x200
-    VU1.vi[2] = 0xABCD; // value
+    VU1.vi[1] = 0x100; VU1.vi[2] = 0xABCD;
     const ins_isw = (1 << 16) | (2 << 11) | 0x25;
-    log('  ISW ins=0x' + ins_isw.toString(16) + '  (mem[VI[1]*2]=VI[2], VI[1]=0x100 → byte 0x200)');
     VU1.execLower(ins_isw);
-    log('  mem[0x200]=0x' + VU1.memRead(0x200, 2).toString(16) + ' (esperado 0xabcd) ' + (VU1.memRead(0x200,2)===0xABCD?'✓':'✗'));
+    log('  ISW: mem[0x200]=0x' + VU1.memRead(0x200, 2).toString(16) + ' (esperado 0xabcd) ' + (VU1.memRead(0x200,2)===0xABCD?'✓':'✗'));
   }
 
-  // --- C1b: branch loop ---
   function loadTestC1Branch() {
     cpu.reset(0x00100000); kernel.reset(); GS.resetState();
     GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
     log('[KERNEL VERSION] ' + kernel.version);
     log('=== C1b: branch loop ===');
-    log('Loop: VI[1]=0..5, incrementando con VIADDI, saltando con IBNE.');
 
     // PC=0: VIADDI VI[1], VI[1], 1
-    // PC=1: IBNE VI[1], VI[2], -2  (branch back to PC=0 if VI[1] != VI[2])
-    // PC=2: NOP (end)
-    //
-    // VI[1]=0 inicial, VI[2]=5
+    // PC=1: IBNE VI[1], VI[2], -2  (branch back to PC=0)
+    // PC=2: NOP
     const ins_viaddi = (1 << 25) | (1 << 16) | (1 << 11) | 0x31;
-    const ins_ibne = (0x7FE << 21) | (1 << 16) | (2 << 11) | 0x45;
+    const ins_ibne = (0x7FE << 21) | (1 << 16) | (2 << 11) | 0x3A; // FIX: 0x3A
 
     VU1.memWrite(0, ins_viaddi, 4);
     VU1.memWrite(4, ins_ibne, 4);
-    VU1.memWrite(8, 0, 4);  // NOP
+    VU1.memWrite(8, 0, 4);
 
     VU1.vi[1] = 0; VU1.vi[2] = 5;
-    log('  Set VI[1]=0 VI[2]=5, mem[0]=VIADDI ins=0x' + ins_viaddi.toString(16) +
-        ', mem[1]=IBNE ins=0x' + ins_ibne.toString(16));
-    log('  Ejecutando VU1.run(0, 30)...');
+    log('  VIADDI ins=0x' + ins_viaddi.toString(16) + ', IBNE ins=0x' + (ins_ibne >>> 0).toString(16));
+    log('  VI[1]=0 VI[2]=5. Ejecutando VU1.run(0, 30)...');
     VU1.run(0, 30);
     log('  VI[1]=' + VU1.vi[1] + ' (esperado 5) ' + (VU1.vi[1]===5?'✓':'✗'));
-    log('  Final PC=' + VU1.pc + ' (esperado ≥3)');
+    log('  Final PC=' + VU1.pc);
   }
 
-  // --- C2: XGKICK → GS ---
   function loadTestC2Xgkick() {
     cpu.reset(0x00100000); kernel.reset(); GS.resetState();
     GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
     log('[KERNEL VERSION] ' + kernel.version);
     log('=== C2: XGKICK → GIF PATH2 → GS ===');
 
-    // Construir GIF packet directamente en VU1.mem[0x100]
     const pktAddr = 0x100;
     let p = pktAddr;
     const ww = (v) => { VU1.memWrite(p, v>>>0, 4); p += 4; };
@@ -498,15 +475,14 @@
     log('  GIF packet en VU1.mem[0x' + pktAddr.toString(16) + '] (' + (p-pktAddr) + ' bytes)');
     VU1.vi[0] = pktAddr;
 
-    // XGKICK: op=0x50, is=0 (usa VI[0])
-    const ins_xgkick = (0 << 11) | 0x50;
-    log('  XGKICK ins=0x' + ins_xgkick.toString(16) + '  (is=0 → VI[0]=0x' + pktAddr.toString(16) + ')');
+    // XGKICK: op=0x3F (FIX), is=0 (usa VI[0])
+    const ins_xgkick = (0 << 11) | 0x3F;
+    log('  XGKICK ins=0x' + ins_xgkick.toString(16) + ' (is=0 → VI[0]=0x' + pktAddr.toString(16) + ')');
     VU1.execLower(ins_xgkick);
 
-    // Verificar framebuffer
     let hasPixels = 0;
     for (let i = 0; i < GS.framebuffer.length; i++) {
-      if (GS.framebuffer[i] !== 0xFF000000) { hasPixels++; }
+      if (GS.framebuffer[i] !== 0xFF000000) hasPixels++;
     }
     log('  Framebuffer no-negro píxeles: ' + hasPixels + ' ' + (hasPixels>0?'✓':'✗'));
     GS.present();
