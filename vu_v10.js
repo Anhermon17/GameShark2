@@ -1,16 +1,9 @@
-// VU0/VU1 mínimos: 32 registros VF (4 floats), 16 VI, ACC, Q, P, I, R.
+// VU0/VU1 v10 — añade LQ/SQ/LQI/SQI con formato VU correcto (fd en bits 6-10,
+// dest mask en 21-24). Las operaciones vectoriales siguen en 0x28-0x2F.
 const VU = {
-  vf: null,
-  vi: null,
-  acc: [0,0,0,0],
-  q: 0, p: 0, i: 0, r: 0,
-  status: 0, mac: 0, clip: 0, rflag: 0,
-  pc: 0,
-  running: false,
-  isVU1: false,
-  mem: null,
-  memSize: 0,
-  log: null,
+  vf: null, vi: null, acc: [0,0,0,0], q: 0, p: 0, i: 0, r: 0,
+  status: 0, mac: 0, clip: 0, rflag: 0, pc: 0, running: false, isVU1: false,
+  mem: null, memSize: 0, log: null,
 
   init(isVU1, log) {
     this.isVU1 = isVU1;
@@ -20,22 +13,17 @@ const VU = {
     this.acc = [0, 0, 0, 0];
     this.q = 0; this.p = 0; this.i = 0; this.r = 0;
     this.status = 0; this.mac = 0; this.clip = 0; this.rflag = 0;
-    this.pc = 0;
-    this.running = false;
+    this.pc = 0; this.running = false;
     this.memSize = isVU1 ? 0x4000 : 0x1000;
     this.mem = new Uint8Array(this.memSize);
     this.log = log || (() => {});
   },
 
   reset() {
-    this.vf.fill(0);
-    this.vi.fill(0);
-    this.acc = [0, 0, 0, 0];
-    this.q = 0; this.p = 0; this.i = 0; this.r = 0;
+    this.vf.fill(0); this.vi.fill(0);
+    this.acc = [0, 0, 0, 0]; this.q = 0; this.p = 0; this.i = 0; this.r = 0;
     this.status = 0; this.mac = 0; this.clip = 0; this.rflag = 0;
-    this.pc = 0;
-    this.running = false;
-    this.mem.fill(0);
+    this.pc = 0; this.running = false; this.mem.fill(0);
   },
 
   memRead(addr, size) {
@@ -72,7 +60,6 @@ const VU = {
       case 21: return floatToBits(this.q);
       case 22: return floatToBits(this.p);
       case 26: return this.rflag;
-      case 27: return 0;
       default: return 0;
     }
   },
@@ -87,24 +74,77 @@ const VU = {
       case 21: this.q = bitsToFloat(val); break;
       case 22: this.p = bitsToFloat(val); break;
       case 26: this.rflag = val >>> 0; break;
-      case 27: break;
       default: break;
     }
   },
 
+  // --- Ejecuta una instrucción VU lower (32-bit) ---
+  // Formato VU real:
+  //   bits 0-5:  opcode
+  //   bits 6-10: fd (VF destino, 0-31)
+  //   bits 11-15: fs (VF source 1) — o is/it para LQ/SQ/LQI/SQI
+  //   bits 16-20: ft (VF source 2) — o ft/it para LQ/SQ/LQI/SQI
+  //   bits 21-24: dest (máscara de 4 bits para escritura)
   execLower(ins) {
-    const dest = (ins >>> 21) & 0x1F;
-    const ft = (ins >>> 16) & 0x1F;
-    const fs = (ins >>> 11) & 0x1F;
-    const fd = (ins >>> 6) & 0x1F;
     const op = ins & 0x3F;
-    const destMask = dest & 0xF;
+    const fd = (ins >>> 6) & 0x1F;
+    const fs = (ins >>> 11) & 0x1F;
+    const ft = (ins >>> 16) & 0x1F;
+    const dest = (ins >>> 21) & 0xF;
+
+    // --- Instrucciones de transferencia VU memory (LQ/SQ/LQI/SQI) ---
+    if (op === 0x20) { // LQ: VF[ft] ← VUmem[VI[is]]
+      const is_ = ((ins >>> 11) & 0x1F) & 0xF;
+      const ft_ = (ins >>> 16) & 0x1F;
+      const addr = this.vi[is_] & (this.memSize - 1);
+      if (ft_ !== 0) {
+        this.vf[ft_ * 4 + 0] = bitsToFloat(this.memRead((addr + 0) & (this.memSize - 1), 4));
+        this.vf[ft_ * 4 + 1] = bitsToFloat(this.memRead((addr + 4) & (this.memSize - 1), 4));
+        this.vf[ft_ * 4 + 2] = bitsToFloat(this.memRead((addr + 8) & (this.memSize - 1), 4));
+        this.vf[ft_ * 4 + 3] = bitsToFloat(this.memRead((addr + 12) & (this.memSize - 1), 4));
+      }
+      return [0, 0, 0, 0];
+    }
+    if (op === 0x21) { // SQ: VUmem[VI[it]] ← VF[fs]
+      const it_ = ((ins >>> 16) & 0x1F) & 0xF;
+      const fs_ = (ins >>> 11) & 0x1F;
+      const addr = this.vi[it_] & (this.memSize - 1);
+      this.memWrite((addr + 0) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 0]), 4);
+      this.memWrite((addr + 4) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 1]), 4);
+      this.memWrite((addr + 8) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 2]), 4);
+      this.memWrite((addr + 12) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 3]), 4);
+      return [0, 0, 0, 0];
+    }
+    if (op === 0x22) { // LQI: VF[ft] ← VUmem[VI[is]++]
+      const is_ = ((ins >>> 11) & 0x1F) & 0xF;
+      const ft_ = (ins >>> 16) & 0x1F;
+      const addr = this.vi[is_] & (this.memSize - 1);
+      if (ft_ !== 0) {
+        this.vf[ft_ * 4 + 0] = bitsToFloat(this.memRead((addr + 0) & (this.memSize - 1), 4));
+        this.vf[ft_ * 4 + 1] = bitsToFloat(this.memRead((addr + 4) & (this.memSize - 1), 4));
+        this.vf[ft_ * 4 + 2] = bitsToFloat(this.memRead((addr + 8) & (this.memSize - 1), 4));
+        this.vf[ft_ * 4 + 3] = bitsToFloat(this.memRead((addr + 12) & (this.memSize - 1), 4));
+      }
+      this.vi[is_] = (this.vi[is_] + 16) & (this.memSize - 1);
+      return [0, 0, 0, 0];
+    }
+    if (op === 0x23) { // SQI: VUmem[VI[it]++] ← VF[fs]
+      const it_ = ((ins >>> 16) & 0x1F) & 0xF;
+      const fs_ = (ins >>> 11) & 0x1F;
+      const addr = this.vi[it_] & (this.memSize - 1);
+      this.memWrite((addr + 0) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 0]), 4);
+      this.memWrite((addr + 4) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 1]), 4);
+      this.memWrite((addr + 8) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 2]), 4);
+      this.memWrite((addr + 12) & (this.memSize - 1), floatToBits(this.vf[fs_ * 4 + 3]), 4);
+      this.vi[it_] = (this.vi[it_] + 16) & (this.memSize - 1);
+      return [0, 0, 0, 0];
+    }
+
+    // --- Operaciones vectoriales (ADD/SUB/MUL/etc) ---
     const a = this.readVF(fs);
     const b = this.readVF(ft);
     let r = [0, 0, 0, 0];
-
     switch (op) {
-      case 0x00: r = [0, 0, 0, 0]; break;
       case 0x28: r = add4(a, b); break;
       case 0x29: r = sub4(a, b); break;
       case 0x2A: r = mul4(a, b); break;
@@ -122,37 +162,24 @@ const VU = {
       case 0x07: r = [lerp(a[0], a[1], b[0]), lerp(a[1], a[2], b[0]), lerp(a[2], a[3], b[0]), lerp(a[3], a[0], b[0])]; break;
       case 0x08: r = [a[0], a[1], a[2], a[3]]; this.acc = r.slice(); break;
       case 0x09: this.p = a[0] * a[1] * a[2] * a[3]; r = a; break;
-      case 0x0A: this.r = bitsToFloat(this.vi[ft & 0xF] | 0); r = a; break;
-      case 0x0B: this.r = bitsToFloat(this.vi[ft & 0xF] | 0); r = a; break;
-      case 0x0C: this.vi[ft & 0xF] = floatToBits(a[0]); r = a; break;
-      case 0x0D: this.vi[ft & 0xF] = floatToBits(a[0]); r = a; break;
-      case 0x0E: this.vi[ft & 0xF] = Math.round(a[0]); r = a; break;
+      case 0x0A: case 0x0B: this.r = bitsToFloat(this.vi[ft & 0xF] | 0); r = a; break;
+      case 0x0C: case 0x0D: if ((ft & 0xF) < 16) this.vi[ft & 0xF] = floatToBits(a[0]); r = a; break;
+      case 0x0E: if ((ft & 0xF) < 16) this.vi[ft & 0xF] = Math.round(a[0]); r = a; break;
       default: break;
     }
-
-    if (dest !== 0) {
+    if (fd !== 0 && dest !== 0) {
       for (let i = 0; i < 4; i++) {
-        if (destMask & (1 << i)) this.writeVF(dest, i, r[i]);
+        if (dest & (1 << i)) this.writeVF(fd, i, r[i]);
       }
     }
     return r;
   },
 
-  readVF(reg) {
-    const off = reg * 4;
-    return [this.vf[off], this.vf[off + 1], this.vf[off + 2], this.vf[off + 3]];
-  },
-  writeVF(reg, comp, val) {
-    if (reg === 0) return;
-    this.vf[reg * 4 + comp] = Math.fround(val);
-  },
-  writeVF4(reg, arr) {
-    if (reg === 0) return;
-    this.vf[reg * 4] = Math.fround(arr[0]);
-    this.vf[reg * 4 + 1] = Math.fround(arr[1]);
-    this.vf[reg * 4 + 2] = Math.fround(arr[2]);
-    this.vf[reg * 4 + 3] = Math.fround(arr[3]);
-  },
+  readVF(reg) { const off = reg * 4; return [this.vf[off], this.vf[off+1], this.vf[off+2], this.vf[off+3]]; },
+  writeVF(reg, comp, val) { if (reg === 0) return; this.vf[reg * 4 + comp] = Math.fround(val); },
+  writeVF4(reg, arr) { if (reg === 0) return;
+    this.vf[reg*4] = Math.fround(arr[0]); this.vf[reg*4+1] = Math.fround(arr[1]);
+    this.vf[reg*4+2] = Math.fround(arr[2]); this.vf[reg*4+3] = Math.fround(arr[3]); },
 };
 
 function add4(a, b) { return [a[0]+b[0], a[1]+b[1], a[2]+b[2], a[3]+b[3]]; }
@@ -162,10 +189,7 @@ function madd4(a, b, acc) { return [a[0]*b[0]+acc[0], a[1]*b[1]+acc[1], a[2]*b[2
 function msub4(a, b, acc) { return [a[0]*b[0]-acc[0], a[1]*b[1]-acc[1], a[2]*b[2]-acc[2], a[3]*b[3]-acc[3]]; }
 function max4(a, b) { return [Math.max(a[0],b[0]), Math.max(a[1],b[1]), Math.max(a[2],b[2]), Math.max(a[3],b[3])]; }
 function min4(a, b) { return [Math.min(a[0],b[0]), Math.min(a[1],b[1]), Math.min(a[2],b[2]), Math.min(a[3],b[3])]; }
-function clamp4(a, b) {
-  const w = Math.abs(b[3]) || 1;
-  return [a[0] / w, a[1] / w, a[2] / w, a[3] / w];
-}
+function clamp4(a, b) { const w = Math.abs(b[3]) || 1; return [a[0]/w, a[1]/w, a[2]/w, a[3]/w]; }
 function lerp(a, b, t) { return a + (b - a) * t; }
 function bitsToFloat(v) { const b = new ArrayBuffer(4); new DataView(b).setUint32(0, v >>> 0, true); return new DataView(b).getFloat32(0, true); }
 function floatToBits(v) { const b = new ArrayBuffer(4); new DataView(b).setFloat32(0, Math.fround(v), true); return new DataView(b).getUint32(0, true); }
