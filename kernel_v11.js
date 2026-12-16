@@ -1,5 +1,4 @@
-// Kernel HLE v10 — añade DIRECT/DIRECTHL (0x50/0x51) además de VIF1 UNPACK
-// NLOOP + 16/8-bit + fix GIF 0x3000-0x3100.
+// Kernel HLE v11 — C1 (branches+ints) + C2 (XGKICK → GIF PATH2) + v10 features
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -38,7 +37,7 @@ const CHCR = { DIR_FROMMEM: 1, MOD_NORMAL: 0, MOD_CHAIN: 1, MOD_ILEAVE: 2, STR: 
 const TAG_ID = { REFE: 0, CNTS: 0, CNT: 1, NEXT: 2, REF: 3, REFS: 4, CALL: 5, RET: 6, END: 7 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v10.js CARGADO — DIRECT/DIRECTHL + NLOOP + 16/8-bit UNPACK]');
+  log('[kernel_v11.js CARGADO — C1 branches+ints + C2 XGKICK→GS + DIRECT + NLOOP]');
 
   const k = {
     sp: 0, heapEnd: 0, imr: 0n, nextId: 1, semas: new Map(), threads: new Map(),
@@ -64,10 +63,7 @@ function createKernel(cpu, log) {
 
   const vif1 = {
     base: 0, ofst: 0, itop: 0, mode: 0, mask: 0, row: 0, col: 0, cycl: 0,
-    nloop: 0,
-    pendingUnpack: null,
-    pendingDirect: null,
-    pendingValueCommand: null,
+    nloop: 0, pendingUnpack: null, pendingDirect: null, pendingValueCommand: null,
   };
 
   function vif1ExecCommand(cmd) {
@@ -85,23 +81,16 @@ function createKernel(cpu, log) {
       case 0x11: log('  VIF1 FLUSHEND'); break;
       case 0x13: {
         log('  VIF1 MSCAL');
-        if (typeof VU1 !== 'undefined' && VU1.execLower) {
-          for (let pc = 0; pc < 128; pc++) {
-            const ins = VU1.memRead(pc * 4, 4);
-            if (ins === 0) break;
-            VU1.execLower(ins);
-          }
+        if (typeof VU1 !== 'undefined' && VU1.run) {
+          VU1.run(0, 1024);
         }
         break;
       }
       case 0x14: {
         log('  VIF1 MSCALF');
-        if (typeof VU1 !== 'undefined' && VU1.execLower) {
-          for (let pc = 0; pc < 128; pc++) {
-            const ins = VU1.memRead((VU1.vi[1] + pc * 4) & (VU1.memSize - 1), 4);
-            if (ins === 0) break;
-            VU1.execLower(ins);
-          }
+        if (typeof VU1 !== 'undefined' && VU1.run) {
+          const startPC = ((VU1.vi[1] || 0) * 2) | 0; // VI[1] en bytes → word units
+          VU1.run(startPC, 1024);
         }
         break;
       }
@@ -110,12 +99,8 @@ function createKernel(cpu, log) {
     }
   }
 
-  // --- UNPACK ---
   function vif1StartUnpack(cmd) {
-    const flg = cmd & 3;
-    const vn = (cmd >>> 2) & 3;
-    const mask = (cmd >>> 4) & 1;
-    const num = (cmd >>> 8) & 0xFF;
+    const flg = cmd & 3, vn = (cmd >>> 2) & 3, mask = (cmd >>> 4) & 1, num = (cmd >>> 8) & 0xFF;
     const nloop = vif1.nloop === 0 ? 1 : vif1.nloop;
     const elemSize = flg === 0 ? 4 : (flg === 1 ? 2 : 1);
     const numElems = vn === 0 ? 1 : (vn === 1 ? 2 : (vn === 2 ? 3 : 4));
@@ -128,15 +113,14 @@ function createKernel(cpu, log) {
       buf: [], remaining: totalWords, totalBytes, fmtName,
     };
     log('  VIF1 UNPACK start: cmd=' + hx(cmd) + ' (' + fmtName + ') NLOOP=' + nloop +
-        ' NUM=' + count + ' mask=' + mask + ' → ' + totalBytes + ' bytes (' + totalWords + ' words)');
+        ' NUM=' + count + ' → ' + totalBytes + ' bytes (' + totalWords + ' words)');
   }
 
   function vif1ExecUnpack() {
     const pu = vif1.pendingUnpack;
     if (!pu) return;
-    const { nloop, elemSize, numElems, count, buf, vn, flg, fmtName } = pu;
-    const src = buf;
-    let srcOff = 0;
+    const { nloop, elemSize, numElems, count, buf, fmtName } = pu;
+    const src = buf; let srcOff = 0;
     if (typeof VU1 !== 'undefined' && VU1.mem) {
       for (let iter = 0; iter < nloop; iter++) {
         let addr = (vif1.base + vif1.ofst) & (VU1.memSize - 1);
@@ -144,16 +128,15 @@ function createKernel(cpu, log) {
           for (let e = 0; e < numElems; e++) {
             let val32;
             if (elemSize === 4) {
-              val32 = (src[srcOff] | (src[srcOff+1] << 8) |
-                       (src[srcOff+2] << 16) | (src[srcOff+3] << 24)) >>> 0;
+              val32 = (src[srcOff] | (src[srcOff+1] << 8) | (src[srcOff+2] << 16) | (src[srcOff+3] << 24)) >>> 0;
               srcOff += 4;
             } else if (elemSize === 2) {
               const val16 = src[srcOff] | (src[srcOff+1] << 8);
-              val32 = (val16 & 0x8000) ? ((val16 | 0xFFFF0000) >>> 0) : (val16 >>> 0);
+              val32 = (val16 & 0x8000) ? ((val16 | 0xFFFF0000) >>> 0) : val16;
               srcOff += 2;
             } else {
               const val8 = src[srcOff];
-              val32 = (val8 & 0x80) ? ((val8 | 0xFFFFFF00) >>> 0) : (val8 >>> 0);
+              val32 = (val8 & 0x80) ? ((val8 | 0xFFFFFF00) >>> 0) : val8;
               srcOff += 1;
             }
             VU1.mem[(addr + e*4) & (VU1.memSize - 1)]     = val32 & 0xFF;
@@ -166,23 +149,15 @@ function createKernel(cpu, log) {
         vif1.ofst += count * numElems * 4;
       }
     }
-    log('  VIF1 UNPACK done: ' + fmtName + ' ' + nloop + ' × ' + count + ' × ' + numElems +
-        ' = ' + (nloop * count * numElems) + ' elems, ' + srcOff + ' bytes, ofst→' + hx(vif1.ofst));
+    log('  VIF1 UNPACK done: ' + fmtName + ' ' + nloop + ' × ' + count + ' × ' + numElems + ' elems, ofst→' + hx(vif1.ofst));
     vif1.pendingUnpack = null;
   }
 
-  // --- DIRECT / DIRECTHL ---
-  // cmd = 0x50 (DIRECT) o 0x51 (DIRECTHL), num en bits 8-15
-  // A continuación llegan `num` words que se escriben directamente en VU1.mem (32-bit LE) en BASE+OFST
   function vif1StartDirect(cmd) {
     const num = (cmd >>> 8) & 0xFF;
     const count = num === 0 ? 256 : num;
-    vif1.pendingDirect = {
-      cmd, count, buf: [], remaining: count,
-      isHL: (cmd & 1) === 1,
-    };
-    log('  VIF1 DIRECT' + ((cmd & 1) ? 'HL' : '') + ' start: cmd=' + hx(cmd) +
-        ' count=' + count + ' words (' + (count * 4) + ' bytes)');
+    vif1.pendingDirect = { cmd, count, buf: [], remaining: count, isHL: (cmd & 1) === 1 };
+    log('  VIF1 DIRECT' + ((cmd & 1) ? 'HL' : '') + ' start: count=' + count + ' words');
   }
 
   function vif1ExecDirect() {
@@ -200,27 +175,19 @@ function createKernel(cpu, log) {
       }
       vif1.ofst += pd.buf.length * 4;
     }
-    log('  VIF1 DIRECT' + (pd.isHL ? 'HL' : '') + ' done: ' + pd.buf.length +
-        ' words → VU1.mem, ofst→' + hx(vif1.ofst));
+    log('  VIF1 DIRECT done: ' + pd.buf.length + ' words, ofst→' + hx(vif1.ofst));
     vif1.pendingDirect = null;
   }
 
   function vif1ReceiveWord(w) {
     if (vif1.pendingValueCommand !== null) {
-      if (vif1.pendingValueCommand === 0x17) {
-        vif1.base = w >>> 0; vif1.ofst = 0;
-        log('  VIF1 BASE (cmd) = ' + hx(w));
-      } else if (vif1.pendingValueCommand === 0x18) {
-        vif1.ofst = w >>> 0;
-        log('  VIF1 OFST (cmd) = ' + hx(w));
-      }
+      if (vif1.pendingValueCommand === 0x17) { vif1.base = w >>> 0; vif1.ofst = 0; log('  VIF1 BASE (cmd)=0x' + (w>>>0).toString(16)); }
+      else if (vif1.pendingValueCommand === 0x18) { vif1.ofst = w >>> 0; log('  VIF1 OFST (cmd)=0x' + (w>>>0).toString(16)); }
       vif1.pendingValueCommand = null;
       return;
     }
     if (vif1.pendingUnpack) {
-      vif1.pendingUnpack.buf.push(
-        w & 0xFF, (w >>> 8) & 0xFF, (w >>> 16) & 0xFF, (w >>> 24) & 0xFF
-      );
+      vif1.pendingUnpack.buf.push(w & 0xFF, (w >>> 8) & 0xFF, (w >>> 16) & 0xFF, (w >>> 24) & 0xFF);
       vif1.pendingUnpack.remaining--;
       if (vif1.pendingUnpack.remaining <= 0) vif1ExecUnpack();
       return;
@@ -232,15 +199,10 @@ function createKernel(cpu, log) {
       return;
     }
     const baseCmd = w & 0x7F;
-    if (baseCmd >= 0x60) {
-      vif1StartUnpack(w);
-    } else if (baseCmd === 0x50 || baseCmd === 0x51) {
-      vif1StartDirect(w);
-    } else if (baseCmd === 0x17 || baseCmd === 0x18) {
-      vif1.pendingValueCommand = baseCmd;
-    } else {
-      vif1ExecCommand(w);
-    }
+    if (baseCmd >= 0x60) vif1StartUnpack(w);
+    else if (baseCmd === 0x50 || baseCmd === 0x51) vif1StartDirect(w);
+    else if (baseCmd === 0x17 || baseCmd === 0x18) vif1.pendingValueCommand = baseCmd;
+    else vif1ExecCommand(w);
   }
 
   function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
@@ -262,9 +224,7 @@ function createKernel(cpu, log) {
   function dmacTransfer(ch) {
     const c = k.dmacCh[ch];
     if (!c.active) return true;
-    const chcr = c.chcr;
-    const mode = (chcr >>> 2) & 3;
-    const isChain = (mode === 1);
+    const chcr = c.chcr, mode = (chcr >>> 2) & 3, isChain = (mode === 1);
     if (!isChain) {
       const qwc = c.qwc;
       if (qwc === 0) { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); return true; }
@@ -275,17 +235,15 @@ function createKernel(cpu, log) {
           cpu.dv.getUint32(base + 0, true), cpu.dv.getUint32(base + 4, true),
           cpu.dv.getUint32(base + 8, true), cpu.dv.getUint32(base + 12, true));
       }
-      c.madr = (madr + qwc * 16) >>> 0;
-      c.qwc = 0;
+      c.madr = (madr + qwc * 16) >>> 0; c.qwc = 0;
       c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
       log('  DMAC ch' + ch + ': normal completada, QWC=' + qwc);
       return true;
     }
     const tagAddr = (c.tadr !== 0 ? c.tadr : c.madr) >>> 0;
-    const tagLo = cpu.dv.getUint32(tagAddr, true);
-    const tagHi = cpu.dv.getUint32(tagAddr + 4, true);
+    const tagLo = cpu.dv.getUint32(tagAddr, true), tagHi = cpu.dv.getUint32(tagAddr + 4, true);
     const qwc = tagLo & 0xFFFF, id = (tagLo >>> 28) & 7, irq = (tagLo >>> 31) & 1, addr = tagHi;
-    log('  DMAC ch' + ch + ' chain: tag@' + hx(tagAddr) + ' QWC=' + qwc + ' ID=' + id + ' ADDR=' + hx(addr));
+    log('  DMAC ch' + ch + ' chain: ID=' + id + ' QWC=' + qwc + ' ADDR=' + hx(addr));
     const transferFrom = (dataAddr, count) => {
       for (let i = 0; i < count; i++) {
         const base = dataAddr + i * 16;
@@ -298,12 +256,8 @@ function createKernel(cpu, log) {
       case TAG_ID.END:
         c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
         if (irq) k.intr |= (1 << ch); return true;
-      case TAG_ID.CNT:
-        if (qwc > 0) { transferFrom(c.madr, qwc); c.madr = (c.madr + qwc * 16) >>> 0; }
-        c.tadr = addr; break;
-      case TAG_ID.NEXT:
-        if (qwc > 0) { transferFrom(addr, qwc); c.tadr = (addr + qwc * 16) >>> 0; }
-        else c.tadr = addr; break;
+      case TAG_ID.CNT: if (qwc > 0) { transferFrom(c.madr, qwc); c.madr = (c.madr + qwc * 16) >>> 0; } c.tadr = addr; break;
+      case TAG_ID.NEXT: if (qwc > 0) { transferFrom(addr, qwc); c.tadr = (addr + qwc * 16) >>> 0; } else c.tadr = addr; break;
       case TAG_ID.REF: case TAG_ID.REFS:
         if (qwc > 0) transferFrom(addr, qwc);
         if (id === TAG_ID.REF) c.tadr = (addr + qwc * 16) >>> 0;
@@ -311,12 +265,9 @@ function createKernel(cpu, log) {
                else { c.active = false; c.chcr &= ~CHCR.STR; return true; } }
         break;
       case TAG_ID.CALL: c.chainStack.push((tagAddr + 16) >>> 0); c.tadr = addr; break;
-      case TAG_ID.RET:
-        if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
-        else { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); return true; }
-        break;
-      case TAG_ID.REFE:
-        if (qwc > 0) transferFrom(addr, qwc);
+      case TAG_ID.RET: if (c.chainStack.length > 0) c.tadr = c.chainStack.pop();
+        else { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); return true; } break;
+      case TAG_ID.REFE: if (qwc > 0) transferFrom(addr, qwc);
         c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
         if (irq) k.intr |= (1 << ch); return true;
       default: c.active = false; c.chcr &= ~CHCR.STR; return true;
@@ -335,7 +286,7 @@ function createKernel(cpu, log) {
           c.chcr = v >>> 0;
           if (v & CHCR.STR) {
             c.active = true;
-            log('  DMAC ch' + ch + ': START CHCR=' + hx(v) + ' MADR=' + hx(c.madr) + ' QWC=' + hx(c.qwc) + ' TADR=' + hx(c.tadr));
+            log('  DMAC ch' + ch + ': START CHCR=' + hx(v) + ' MADR=' + hx(c.madr) + ' QWC=' + hx(c.qwc));
             let done = false, iter = 0;
             while (!done && iter < 1000) { done = dmacTransfer(ch); iter++; }
           }
@@ -349,11 +300,9 @@ function createKernel(cpu, log) {
     }
     if (off === DMAC.CTRL) { k.dmacCtrl = v >>> 0; return; }
     if (off === DMAC.STAT) { k.dmacStat &= ~v; return; }
-
     if (off === HW.VIF1_NUM)  { vif1.nloop = v & 0xFF; log('  VIF1_NUM (NLOOP) = ' + vif1.nloop); return; }
     if (off === HW.VIF1_BASE) { vif1.base = v >>> 0; vif1.ofst = 0; log('  VIF1_BASE = ' + hx(v)); return; }
     if (off === HW.VIF1_OFST) { vif1.ofst = v >>> 0; log('  VIF1_OFST = ' + hx(v)); return; }
-
     if (off === HW.INTC_STAT) k.intr &= ~v;
     else if (off === HW.INTC_MASK) k.intrMask = v;
     else if (off === HW.GS_CSR) k.gsCsr = v;
@@ -390,20 +339,17 @@ function createKernel(cpu, log) {
     if (!SCHED.current) return;
     const t = k.threads.get(SCHED.current);
     if (!t) return;
-    t.ctx = { pc: cpu.pc, npc: cpu.npc, hi: cpu.hi, lo: cpu.lo,
-              gpr: cpu.gpr.slice(), fpr: cpu.fpr.slice() };
+    t.ctx = { pc: cpu.pc, npc: cpu.npc, hi: cpu.hi, lo: cpu.lo, gpr: cpu.gpr.slice(), fpr: cpu.fpr.slice() };
   }
   function loadThread(id) {
     const t = k.threads.get(id);
     if (!t) return;
     if (!t.ctx) {
       cpu.pc = t.func >>> 0; cpu.npc = (t.func + 4) >>> 0;
-      cpu.gpr.fill(0);
-      cpu.set(29, (t.stack + t.size) >>> 0); cpu.set(28, t.gp >>> 0);
+      cpu.gpr.fill(0); cpu.set(29, (t.stack + t.size) >>> 0); cpu.set(28, t.gp >>> 0);
       cpu.hi = 0; cpu.lo = 0;
     } else {
-      cpu.pc = t.ctx.pc; cpu.npc = t.ctx.npc;
-      cpu.hi = t.ctx.hi; cpu.lo = t.ctx.lo;
+      cpu.pc = t.ctx.pc; cpu.npc = t.ctx.npc; cpu.hi = t.ctx.hi; cpu.lo = t.ctx.lo;
       cpu.gpr.set(t.ctx.gpr); cpu.fpr.set(t.ctx.fpr);
     }
     SCHED.current = id; k.currentThread = id;
@@ -443,7 +389,6 @@ function createKernel(cpu, log) {
       const id = arg(0), t = k.threads.get(id);
       if (!t) return ret(-1);
       t.status = 1;
-      log('  StartThread(' + id + '): func=' + hx(t.func));
       if (!SCHED.threads.includes(id)) SCHED.threads.push(id);
       ret(id);
     },
@@ -456,7 +401,7 @@ function createKernel(cpu, log) {
     0x29: () => { const t = k.threads.get(arg(0)); if (t) t.prio = arg(1); ret(0); },
     0x2B: () => ret(0), 0x2F: () => ret(k.currentThread),
     0x30: () => ret(0), 0x31: () => ret(0),
-    0x32: () => { log('  SleepThread: ignorado'); ret(0); },
+    0x32: () => { ret(0); },
     0x33: () => ret(0), 0x35: () => ret(0),
     0x37: () => ret(0), 0x39: () => ret(0), 0x3B: () => ret(0),
     0x3C: () => {
@@ -472,15 +417,12 @@ function createKernel(cpu, log) {
     0x40: () => {
       const p = arg(0), id = k.nextId++;
       const init = word(p + 8), count = word(p + 0), max = word(p + 4);
-      const realInit = init !== 0 ? init : count;
-      k.semas.set(id, { count: realInit, max: max || 1 }); ret(id);
+      k.semas.set(id, { count: init !== 0 ? init : count, max: max || 1 }); ret(id);
     },
     0x41: () => { k.semas.delete(arg(0)); ret(arg(0)); },
     0x42: () => { const s = k.semas.get(arg(0)); if (!s) return ret(-1); if (s.count < s.max) s.count++; ret(arg(0)); },
     0x43: () => H[0x42](),
-    0x44: () => { const s = k.semas.get(arg(0)); if (!s) return ret(-1);
-      if (s.count <= 0) { s.count--; log('  WaitSema(' + arg(0) + '): bloqueo simulado'); } else s.count--;
-      ret(arg(0)); },
+    0x44: () => { const s = k.semas.get(arg(0)); if (!s) return ret(-1); s.count--; ret(arg(0)); },
     0x45: () => { const s = k.semas.get(arg(0)); if (s && s.count > 0) { s.count--; ret(arg(0)); } else ret(-1); },
     0x46: () => H[0x45](),
     0x64: () => {}, 0x70: () => cpu.set64(2, k.imr), 0x71: () => { k.imr = cpu.get64(4); },
@@ -498,12 +440,12 @@ function createKernel(cpu, log) {
     const f = H[n];
     if (!f) throw new Error('Syscall sin implementar: 0x' + n.toString(16) + ' ' + name);
     f();
-    log('[syscall 0x' + n.toString(16) + ' ' + name + '] a0..a3 = ' + args + ' -> v0 = ' + hx(c.get(2)));
+    log('[syscall 0x' + n.toString(16) + ' ' + name + '] → v0 = ' + hx(c.get(2)));
   }
 
   return {
     handler, HW, DMAC, schedule,
-    version: 'v10',
+    version: 'v11',
     reset() {
       Object.assign(k, {
         sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
@@ -515,13 +457,13 @@ function createKernel(cpu, log) {
       k.semas.clear(); k.threads.clear();
       k.timers.forEach(t => { t.count = 0; });
       k.dmacCh.forEach(c => {
-        c.chcr = 0; c.madr = 0; c.qwc = 0; c.tadr = 0;
-        c.asr0 = 0; c.asr1 = 0; c.active = false; c.chainStack = [];
+        c.chcr = 0; c.madr = 0; c.qwc = 0; c.tadr = 0; c.asr0 = 0; c.asr1 = 0;
+        c.active = false; c.chainStack = [];
       });
       SCHED.threads.length = 0; SCHED.current = null;
       vif1.base = 0; vif1.ofst = 0; vif1.itop = 0; vif1.mode = 0;
-      vif1.nloop = 0; vif1.pendingUnpack = null;
-      vif1.pendingDirect = null; vif1.pendingValueCommand = null;
+      vif1.nloop = 0; vif1.pendingUnpack = null; vif1.pendingDirect = null;
+      vif1.pendingValueCommand = null;
       if (typeof VU1 !== 'undefined' && VU1.mem) VU1.mem.fill(0);
     },
     state() { return k; },
@@ -531,8 +473,7 @@ function createKernel(cpu, log) {
     },
     tick(n) { for (let i = 0; i < 4; i++) k.timers[i].count = (k.timers[i].count + n) >>> 0; },
     run(maxSteps) {
-      const start = cpu.steps;
-      let sinceSwitch = 0;
+      const start = cpu.steps; let sinceSwitch = 0;
       while (!cpu.halted && (cpu.steps - start) < maxSteps) {
         cpu.step(); sinceSwitch++;
         if (SCHED.threads.length > 1 && sinceSwitch >= SCHED.slice) { schedule(); sinceSwitch = 0; }
