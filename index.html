@@ -98,7 +98,6 @@
   GS.init($('canvas'), log);
   let reload = null;
 
-  // C2: XGKICK callback — VU1.mem → GS via GIF PATH2
   VU1.onXGKick = (addr) => {
     for (let i = 0; i < 1024; i++) {
       for (let j = 0; j < 4; j++) GS.writeGif(0x60, VU1.memRead(addr + i * 16 + j * 4, 4));
@@ -107,7 +106,6 @@
     log('  XGKICK sin EOP');
   };
 
-  // Badge de versión
   const verSpan = document.getElementById('ver-kernel');
   const verBadge = document.getElementById('ver-badge');
   if (kernel.version === 'v12') {
@@ -145,30 +143,6 @@
     catch (e) { log('ERROR: ' + e.message); cpu.halted = true; }
     show();
   }
-
-  const R = (rs, rt, rd, sh, fn) => ((rs << 21) | (rt << 16) | (rd << 11) | (sh << 6) | fn) >>> 0;
-  const I = (op, rs, rt, imm) => ((op << 26) | (rs << 21) | (rt << 16) | (imm & 0xFFFF)) >>> 0;
-  const LUI = (rt, imm) => I(0x0F, 0, rt, imm);
-  const ORI = (rt, rs, imm) => I(0x0D, rs, rt, imm);
-  const ADDIU = (rt, rs, imm) => I(0x09, rs, rt, imm);
-  const SW = (rt, rs, off) => I(0x2B, rs, rt, off);
-
-  function dumpVU1Mem(offset, len) {
-    let s = 'VU1.mem[0x' + offset.toString(16) + '..+' + len + ']:\n';
-    for (let i = 0; i < len; i += 16) {
-      let line = '  ';
-      for (let j = 0; j < 4 && (i + j * 4) < len; j++) {
-        const idx = i + j * 4;
-        const val = VU1.memRead(offset + idx, 4);
-        line += '[' + idx.toString(16).padStart(2, '0') + ']:0x' + val.toString(16).padStart(8, '0') + ' ';
-      }
-      log(line);
-    }
-  }
-
-  // ============================================================
-  // TESTS
-  // ============================================================
 
   const start = (t) => { cpu.reset(0x00100000); kernel.reset(); GS.resetState(); GS.framebuffer.fill(0xFF000000); diagEl.textContent = ''; log(t); };
   const check = () => { const n = GS.framebuffer.filter((p) => p !== 0xFF000000).length; log('  píxeles: ' + n + (n ? ' ✓' : ' ✗')); GS.present(); };
@@ -274,9 +248,6 @@
     log('[KERNEL VERSION] ' + kernel.version);
     log('=== C1b: branch loop ===');
 
-    // PC=0: VIADDI VI[1], VI[1], 1
-    // PC=1: IBNE VI[1], VI[2], -2  (branch back to PC=0)
-    // PC=2: NOP
     const ins_viaddi = (0x80000032 | (1 << 16) | (1 << 11) | (1 << 6)) >>> 0;
     const ins_ibne = 0x52000000 | (2 << 16) | (1 << 11) | 0x7FE;
 
@@ -326,8 +297,15 @@
   $('bios').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const buf = await f.arrayBuffer();
-    try { loadBIOS(cpu, buf); log('BIOS (' + buf.byteLength + ' bytes).'); }
-    catch (err) { log('ERROR BIOS: ' + err.message); }
+    reload = () => { loadBIOS(cpu, buf); kernel.reset(); cpu.reset(0xBFC00000); };
+    $('out').textContent = '';
+    try {
+      loadBIOS(cpu, buf);
+      kernel.reset();
+      cpu.reset(0xBFC00000);
+      log('BIOS (' + buf.byteLength + ' bytes) → 0xbfc00000');
+    }
+    catch (err) { log('ERROR BIOS: ' + err.message); cpu.halted = true; }
     show(); e.target.value = '';
   };
   $('cleardiag').onclick = () => { diagEl.textContent = ''; };
