@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 desde cero — Hito 7</title>
+<title>Emulador de PS2 — Hito 8: NLOOP + 16-bit UNPACK</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -19,7 +19,7 @@
   pre { margin:0 0 10px; padding:10px; background:var(--panel); border:1px solid var(--line); border-radius:9px; overflow:auto; font:11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
   #out { min-height:80px; max-height:200px; white-space:pre-wrap; }
   #regs { max-height:160px; }
-  #diag { min-height:120px; max-height:300px; overflow:auto; white-space:pre-wrap; background:#111a3b; border:1px solid #26356b; border-radius:9px; padding:10px; font:11px/1.45 ui-monospace, monospace; }
+  #diag { min-height:140px; max-height:340px; overflow:auto; white-space:pre-wrap; background:#111a3b; border:1px solid #26356b; border-radius:9px; padding:10px; font:11px/1.45 ui-monospace, monospace; }
   .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
   @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
   #canvas { width:100%; height:auto; background:#000; border:1px solid var(--line); border-radius:6px; display:block; }
@@ -33,13 +33,13 @@
 <body>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 7: CPU R5900 con FPU, VU0/VU1, kernel HLE con DMAC completo y VIF1, GS con texturas y UVs por vértice.</p>
+  <p>Hito 8: NLOOP en VIF1 + UNPACK 16-bit (con sign-extension a 32-bit). Los tests verifican VU1.mem al final.</p>
 
   <div class="row">
-    <button class="btn primary" id="test" type="button">Prueba formas</button>
-    <button class="btn" id="testtex" type="button">Prueba textura</button>
+    <button class="btn primary" id="testtex" type="button">Prueba textura</button>
     <button class="btn" id="testdmac" type="button">Prueba DMAC+GIF</button>
-    <button class="btn" id="testvif" type="button">Prueba VIF1</button>
+    <button class="btn" id="testvifnloop" type="button">Prueba NLOOP (V4-32)</button>
+    <button class="btn" id="testvif16" type="button">Prueba 16-bit (V4-16)</button>
     <label class="btn">ELF<input id="elf" type="file" hidden></label>
     <label class="btn">BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
@@ -123,8 +123,7 @@
   kstate.onVSync = () => { GS.present(); };
 
   function show() {
-    let s = 'pc ' + hex(cpu.pc) + '   hi ' + hex(cpu.hi) + '   lo ' + hex(cpu.lo) +
-            '   pasos ' + cpu.steps + (cpu.halted ? '   [detenido]' : '') + '\n';
+    let s = 'pc ' + hex(cpu.pc) + '  pasos ' + cpu.steps + (cpu.halted ? '  [detenido]' : '') + '\n';
     for (let i = 0; i < 32; i++) s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
     $('regs').textContent = s;
     const st = kernel.state();
@@ -144,8 +143,7 @@
       document.querySelectorAll('#dmac-grid .dmac-cell').forEach(el => {
         const ch = parseInt(el.dataset.ch, 10);
         const c = dm.ch[ch];
-        if (c && c.active) el.classList.add('active');
-        else el.classList.remove('active');
+        if (c && c.active) el.classList.add('active'); else el.classList.remove('active');
       });
     }
   }
@@ -163,63 +161,7 @@
   const ADDIU = (rt, rs, imm) => I(0x09, rs, rt, imm);
   const SW = (rt, rs, off) => I(0x2B, rs, rt, off);
 
-  function loadTest() {
-    const prog = [];
-    const emit = (...ws) => prog.push(...ws);
-    emit(LUI(8, 0x1000));
-    emit(LUI(12, 0x1001), ORI(12, 12, 0x2000), ADDIU(9, 0, 0), SW(9, 12, 0x00));
-    emit(LUI(13, 0x1001), ORI(13, 13, 0x20E0), SW(9, 13, 0x00));
-    emit(LUI(14, 0x1001), ORI(14, 14, 0x2070), SW(9, 14, 0x00));
-    emit(LUI(15, 0x1001), ORI(15, 15, 0x2080), SW(9, 15, 0x00));
-    emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
-    const vtxReg3 = 3 | (0x555 << 3) | (1 << 15);
-    emit(
-      ADDIU(11, 0, 1), SW(11, 10, 0),
-      LUI(11, 0x1000), SW(11, 10, 0),
-      ADDIU(11, 0, 9), SW(11, 10, 0),
-      ADDIU(11, 0, 0xFF), SW(11, 10, 0),
-      ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
-      LUI(11, 0x0064), ORI(11, 11, 100), SW(11, 10, 0),
-      LUI(11, 0x0064), ORI(11, 11, 300), SW(11, 10, 0),
-      LUI(11, 0x012C), ORI(11, 11, 200), SW(11, 10, 0),
-    );
-    emit(
-      ADDIU(11, 0, 1), SW(11, 10, 0),
-      LUI(11, 0x1000), SW(11, 10, 0),
-      ADDIU(11, 0, 9), SW(11, 10, 0),
-      LUI(11, 0x00FF), SW(11, 10, 0),
-      ADDIU(11, 0, vtxReg3 & 0xFFFF), SW(11, 10, 0),
-      LUI(11, 0x0064), ORI(11, 11, 400), SW(11, 10, 0),
-      LUI(11, 0x0064), ORI(11, 11, 600), SW(11, 10, 0),
-      LUI(11, 0x012C), ORI(11, 11, 500), SW(11, 10, 0),
-    );
-    const sprReg = 2 | (0x55 << 3) | (1 << 15);
-    emit(
-      ADDIU(11, 0, 1), SW(11, 10, 0),
-      ADDIU(11, 0, 0), SW(11, 10, 0),
-      ADDIU(11, 0, 9), SW(11, 10, 0),
-      LUI(11, 0x00FF), SW(11, 10, 0),
-      ADDIU(11, 0, sprReg & 0xFFFF), SW(11, 10, 0),
-      LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
-      LUI(11, 0x0096), ORI(11, 11, 150), SW(11, 10, 0),
-    );
-    emit(
-      ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
-      R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
-      R(8, 0, 4, 0, 0x21),
-      ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
-    );
-    cpu.ram.fill(0);
-    prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
-    cpu.reset(0x00100000);
-    kernel.reset();
-    GS.resetState();
-    GS.framebuffer.fill(0xFF000000);
-    GS.present();
-    diagEl.textContent = '';
-    log('Programa de prueba: 2 triángulos + 1 sprite.');
-  }
-
+  // ---------- Prueba textura (la del hito anterior, se mantiene) ----------
   function loadTestTex() {
     const texBase = 0x00200000;
     for (let y = 0; y < 8; y++) {
@@ -235,75 +177,40 @@
     emit(LUI(8, 0x1000));
     emit(LUI(12, 0x1001), ORI(12, 12, 0x2000), ADDIU(9, 0, 0), SW(9, 12, 0x00));
     emit(LUI(13, 0x1001), ORI(13, 13, 0x20E0), SW(9, 13, 0x00));
-    emit(LUI(14, 0x1001), ORI(14, 14, 0x2070), SW(9, 14, 0x00));
-    emit(LUI(15, 0x1001), ORI(15, 15, 0x2080), SW(9, 15, 0x00));
     emit(LUI(10, 0x1000), ORI(10, 10, 0x3060));
-
-    const TEX0 = (0x2000 | (1 << 14) | (0 << 20) | (3 << 26) | (3 << 30)) >>> 0;
-    emit(
-      ADDIU(11, 0, 49), SW(11, 10, 0),
-      LUI(11, (TEX0 >>> 16) & 0xFFFF), ORI(11, 11, TEX0 & 0xFFFF), SW(11, 10, 0),
-    );
-
-    emit(
-      ADDIU(11, 0, 1), SW(11, 10, 0),
-      LUI(11, 0x9000), SW(11, 10, 0),
-    );
-
-    emit(
-      ADDIU(11, 0, 9), SW(11, 10, 0),
-      LUI(11, 0x00FF), SW(11, 10, 0),
-    );
-
+    const TEX0 = (0x2000 | (1 << 14) | (3 << 26) | (3 << 30)) >>> 0;
+    emit(ADDIU(11, 0, 49), SW(11, 10, 0),
+         LUI(11, (TEX0 >>> 16) & 0xFFFF), ORI(11, 11, TEX0 & 0xFFFF), SW(11, 10, 0));
+    emit(ADDIU(11, 0, 1), SW(11, 10, 0), LUI(11, 0x9000), SW(11, 10, 0));
+    emit(ADDIU(11, 0, 9), SW(11, 10, 0), LUI(11, 0x00FF), SW(11, 10, 0));
     const regs = 0x03 | (0x05 << 4);
     const regPair = 2 | (regs << 3);
-
-    // V1: UV = (0.5, 0.5) → 0x00080008
-    emit(
-      ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
-      LUI(11, 0x0008), ORI(11, 11, 0x08), SW(11, 10, 0),
-      LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0),
-    );
-    // V2: UV = (7.5, 0.5) → 0x00080078
-    emit(
-      ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
-      LUI(11, 0x0008), ORI(11, 11, 0x78), SW(11, 10, 0),
-      LUI(11, 0x0032), ORI(11, 11, 350), SW(11, 10, 0),
-    );
-    // V3: UV = (0.5, 7.5) → 0x00780008
-    emit(
-      ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
-      LUI(11, 0x0078), ORI(11, 11, 0x08), SW(11, 10, 0),
-      LUI(11, 0x015E), ORI(11, 11, 200), SW(11, 10, 0),
-    );
-
-    emit(
-      ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
-      R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
-      R(8, 0, 4, 0, 0x21),
-      ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
-    );
-
+    emit(ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
+         LUI(11, 0x0008), ORI(11, 11, 0x08), SW(11, 10, 0),
+         LUI(11, 0x0032), ORI(11, 11, 50), SW(11, 10, 0));
+    emit(ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
+         LUI(11, 0x0008), ORI(11, 11, 0x78), SW(11, 10, 0),
+         LUI(11, 0x0032), ORI(11, 11, 350), SW(11, 10, 0));
+    emit(ADDIU(11, 0, regPair & 0xFFFF), SW(11, 10, 0),
+         LUI(11, 0x0078), ORI(11, 11, 0x08), SW(11, 10, 0),
+         LUI(11, 0x015E), ORI(11, 11, 200), SW(11, 10, 0));
+    emit(ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
+         R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
+         R(8, 0, 4, 0, 0x21),
+         ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C));
     prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
-    cpu.reset(0x00100000);
-    kernel.reset();
-    GS.resetState();
-    GS.framebuffer.fill(0xFF000000);
-    GS.present();
+    cpu.reset(0x00100000); kernel.reset(); GS.resetState();
+    GS.framebuffer.fill(0xFF000000); GS.present();
     diagEl.textContent = '';
-    log('Programa con textura 8x8 damero. UVs: (0.5,0.5) blanco, (7.5,0.5) rojo, (0.5,7.5) rojo.');
+    log('Prueba textura: damero 8x8 rojo/blanco. Pulsa Ejecutar.');
   }
 
+  // ---------- Prueba DMAC+GIF ----------
   function loadTestDmac() {
     const pktAddr = 0x00300000;
     let p = pktAddr;
     const writeWord = (v) => { cpu.dv.setUint32(p, v >>> 0, true); p += 4; };
-    const writeReg = (nreg, regs, eop) => {
-      let v = nreg | (regs << 3);
-      if (eop) v |= (1 << 15);
-      writeWord(v);
-    };
-
+    const writeReg = (nreg, regs, eop) => { let v = nreg | (regs << 3); if (eop) v |= (1 << 15); writeWord(v); };
     writeReg(1, 0, false); writeWord(0x10000000);
     writeReg(1, 1, false); writeWord(0x000000FF);
     writeReg(3, 0x555, true);
@@ -312,10 +219,8 @@
     writeWord((200 << 0) | (300 << 16));
     const pktEnd = p;
     const qwc = (pktEnd - pktAddr) / 16;
-
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
-
     emit(LUI(8, 0x1000));
     emit(LUI(12, 0x1001), ORI(12, 12, 0x2000), ADDIU(9, 0, 0), SW(9, 12, 0x00));
     emit(LUI(13, 0x1001), ORI(13, 13, 0x20E0), SW(9, 13, 0x00));
@@ -323,13 +228,10 @@
     emit(LUI(10, 0x0030), SW(10, 14, 0x10));
     emit(ADDIU(10, 0, qwc), SW(10, 14, 0x20));
     emit(ADDIU(10, 0, 0x101), SW(10, 14, 0x00));
-    emit(
-      ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
-      R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
-      R(8, 0, 4, 0, 0x21),
-      ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
-    );
-
+    emit(ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
+         R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
+         R(8, 0, 4, 0, 0x21),
+         ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C));
     cpu.ram.fill(0);
     p = pktAddr;
     writeReg(1, 0, false); writeWord(0x10000000);
@@ -338,63 +240,123 @@
     writeWord((100 << 0) | (100 << 16));
     writeWord((300 << 0) | (100 << 16));
     writeWord((200 << 0) | (300 << 16));
-
     prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
-    cpu.reset(0x00100000);
-    kernel.reset();
-    GS.resetState();
-    GS.framebuffer.fill(0xFF000000);
-    GS.present();
+    cpu.reset(0x00100000); kernel.reset(); GS.resetState();
+    GS.framebuffer.fill(0xFF000000); GS.present();
     diagEl.textContent = '';
-    log('Prueba DMAC+GIF: paquete en 0x300000 (' + qwc + ' qwords). Triángulo rojo vía DMAC ch2.');
+    log('Prueba DMAC+GIF: triángulo rojo vía DMAC ch2. Pulsa Ejecutar.');
   }
 
-  function loadTestVif() {
-    const pktAddr = 0x00400000;
-    const unpackCmd = 0x60 | (1 << 8);
-    const p = pktAddr;
-
+  // ---------- Prueba NLOOP: V4-32 con NLOOP=2, NUM=1 ----------
+  function loadTestVifNloop() {
+    const p = 0x400000;
     const prog = [];
     const emit = (...ws) => prog.push(...ws);
     emit(LUI(8, 0x1000));
-    emit(LUI(14, 0x1000), ORI(14, 14, 0x9000));
-    emit(LUI(10, 0x0040), SW(10, 14, 0x10));
-    emit(ADDIU(10, 0, 2), SW(10, 14, 0x20));
-    emit(ADDIU(10, 0, 0x101), SW(10, 14, 0x00));
-    emit(
-      ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
-      R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
-      R(8, 0, 4, 0, 0x21),
-      ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C),
-    );
-
+    // VIF1_BASE = 0
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x3CA0), ADDIU(9, 0, 0), SW(9, 12, 0x00));
+    // VIF1_OFST = 0
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x3CB0), SW(9, 12, 0x00));
+    // VIF1_NUM = 2 (NLOOP=2)
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x3C50), ADDIU(9, 0, 2), SW(9, 12, 0x00));
+    // DMAC ch1 (VIF1)
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x9000));
+    emit(LUI(10, 0x0040), SW(10, 12, 0x10));
+    emit(ADDIU(10, 0, 3), SW(10, 12, 0x20));
+    emit(ADDIU(10, 0, 0x101), SW(10, 12, 0x00));
+    // Suma + Exit
+    emit(ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
+         R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
+         R(8, 0, 4, 0, 0x21),
+         ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C));
     cpu.ram.fill(0);
-    cpu.dv.setUint32(p + 0, unpackCmd >>> 0, true);
-    cpu.dv.setUint32(p + 4, 0x3F800000, true);
-    cpu.dv.setUint32(p + 8, 0x40000000, true);
-    cpu.dv.setUint32(p + 12, 0x40400000, true);
-    cpu.dv.setUint32(p + 16, 0x3F800000, true);
-
+    // UNPACK V4-32 NUM=1 → 0x60 | (1 << 8) = 0x160
+    cpu.dv.setUint32(p + 0, 0x00000160, true);
+    cpu.dv.setUint32(p + 4, 0x3F800000, true);  // 1.0f
+    cpu.dv.setUint32(p + 8, 0x40000000, true);  // 2.0f
+    cpu.dv.setUint32(p + 12, 0x40400000, true); // 3.0f
+    cpu.dv.setUint32(p + 16, 0x40800000, true); // 4.0f
+    cpu.dv.setUint32(p + 20, 0x40A00000, true); // 5.0f
+    cpu.dv.setUint32(p + 24, 0x40C00000, true); // 6.0f
+    cpu.dv.setUint32(p + 28, 0x40E00000, true); // 7.0f
+    cpu.dv.setUint32(p + 32, 0x41000000, true); // 8.0f
     prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
-    cpu.reset(0x00100000);
-    kernel.reset();
-    GS.resetState();
-    GS.framebuffer.fill(0xFF000000);
-    GS.present();
+    cpu.reset(0x00100000); kernel.reset(); GS.resetState();
+    GS.framebuffer.fill(0xFF000000); GS.present();
     diagEl.textContent = '';
-    log('Prueba VIF1: UNPACK V4-32 de 1 vector (1,2,3,1) a VU1.mem[0].');
+    log('Prueba NLOOP: V4-32 con NLOOP=2 (2 iteraciones × 1 V4 vector = 8 floats).');
+    log('Esperado VU1.mem[0..32]: 3f800000 40000000 40400000 40800000 | 40a00000 40c00000 40e00000 41000000');
+    log('Pulsa Ejecutar.');
   }
 
-  $('test').onclick = () => { reload = loadTest; $('out').textContent = ''; loadTest(); show(); };
+  // ---------- Prueba 16-bit: V4-16 con NUM=2, NLOOP=1 ----------
+  function loadTestVif16() {
+    const p = 0x400000;
+    const prog = [];
+    const emit = (...ws) => prog.push(...ws);
+    emit(LUI(8, 0x1000));
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x3CA0), ADDIU(9, 0, 0), SW(9, 12, 0x00));
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x3CB0), SW(9, 12, 0x00));
+    // VIF1_NUM = 1
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x3C50), ADDIU(9, 0, 1), SW(9, 12, 0x00));
+    emit(LUI(12, 0x1000), ORI(12, 12, 0x9000));
+    emit(LUI(10, 0x0040), SW(10, 12, 0x10));
+    emit(ADDIU(10, 0, 2), SW(10, 12, 0x20));
+    emit(ADDIU(10, 0, 0x101), SW(10, 12, 0x00));
+    emit(ADDIU(8, 0, 0), ADDIU(9, 0, 1), ADDIU(10, 0, 11),
+         R(8, 9, 8, 0, 0x21), ADDIU(9, 9, 1), I(5, 9, 10, -4), 0,
+         R(8, 0, 4, 0, 0x21),
+         ADDIU(3, 0, 0x04), R(0, 0, 0, 0, 0x0C));
+    cpu.ram.fill(0);
+    // UNPACK V4-16 NUM=2 → 0x70 | (2 << 8) = 0x270
+    cpu.dv.setUint32(p + 0, 0x00000270, true);
+    // Vector 1: (1, 2, 3, 4) as 16-bit signed
+    cpu.dv.setInt16(p + 4, 1, true);
+    cpu.dv.setInt16(p + 6, 2, true);
+    cpu.dv.setInt16(p + 8, 3, true);
+    cpu.dv.setInt16(p + 10, 4, true);
+    // Vector 2: (-5, -4, -3, -2) as 16-bit signed
+    cpu.dv.setInt16(p + 12, -5, true);
+    cpu.dv.setInt16(p + 14, -4, true);
+    cpu.dv.setInt16(p + 16, -3, true);
+    cpu.dv.setInt16(p + 18, -2, true);
+    prog.forEach((w, idx) => cpu.dv.setUint32(0x00100000 + idx * 4, w >>> 0, true));
+    cpu.reset(0x00100000); kernel.reset(); GS.resetState();
+    GS.framebuffer.fill(0xFF000000); GS.present();
+    diagEl.textContent = '';
+    log('Prueba 16-bit: V4-16 con NUM=2 (2 V4 vectors, 16-bit signed → 32-bit).');
+    log('Esperado VU1.mem[0..32]: 00000001 00000002 00000003 00000004 | fffffffb fffffffc fffffffd fffffffe');
+    log('Pulsa Ejecutar.');
+  }
+
+  // Dump de VU1.mem tras ejecutar (para verificar UNPACK)
+  function dumpVU1Mem(offset, len) {
+    let s = 'VU1.mem[0x' + offset.toString(16) + '..+' + len + ']:\n';
+    for (let i = 0; i < len; i += 16) {
+      let line = '  ';
+      for (let j = 0; j < 4 && (i + j * 4) < len; j++) {
+        const idx = i + j * 4;
+        const val = VU1.memRead(offset + idx, 4);
+        line += '[' + idx.toString(16).padStart(2, '0') + ']:0x' + val.toString(16).padStart(8, '0') + ' ';
+      }
+      log(line);
+    }
+  }
+
   $('testtex').onclick = () => { reload = loadTestTex; $('out').textContent = ''; loadTestTex(); show(); };
   $('testdmac').onclick = () => { reload = loadTestDmac; $('out').textContent = ''; loadTestDmac(); show(); };
-  $('testvif').onclick = () => { reload = loadTestVif; $('out').textContent = ''; loadTestVif(); show(); };
+  $('testvifnloop').onclick = () => { reload = loadTestVifNloop; $('out').textContent = ''; loadTestVifNloop(); show(); };
+  $('testvif16').onclick = () => { reload = loadTestVif16; $('out').textContent = ''; loadTestVif16(); show(); };
   $('reset').onclick = () => { if (reload) { $('out').textContent = ''; reload(); } show(); };
   $('step').onclick = () => guard(() => cpu.step());
   $('run').onclick = () => guard(() => {
     const n0 = cpu.steps;
     kernel.run(1000000);
-    log(cpu.halted ? 'Detenido tras ' + (cpu.steps - n0) + ' pasos.' : 'Límite de 1.000.000 de pasos alcanzado.');
+    log(cpu.halted ? 'Detenido tras ' + (cpu.steps - n0) + ' pasos.' : 'Límite de 1.000.000 alcanzado.');
+    // Dump VU1.mem si tiene datos (útil para los tests VIF)
+    let hasData = false;
+    for (let i = 0; i < 64; i++) if (VU1.memRead(i, 4) !== 0) { hasData = true; break; }
+    if (hasData) dumpVU1Mem(0, 64);
   });
   $('elf').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
@@ -403,16 +365,14 @@
     $('out').textContent = '';
     try { const entry = loadELF(cpu, buf); kernel.reset(); log(f.name + ' cargado. Entrada: 0x' + hex(entry)); }
     catch (err) { log('ERROR: ' + err.message); cpu.halted = true; }
-    show();
-    e.target.value = '';
+    show(); e.target.value = '';
   };
   $('bios').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const buf = await f.arrayBuffer();
     try { loadBIOS(cpu, buf); log('BIOS cargada (' + buf.byteLength + ' bytes).'); }
     catch (err) { log('ERROR BIOS: ' + err.message); }
-    show();
-    e.target.value = '';
+    show(); e.target.value = '';
   };
   $('cleardiag').onclick = () => { diagEl.textContent = ''; };
   show();
