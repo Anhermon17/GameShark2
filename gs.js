@@ -21,7 +21,7 @@ const GS = {
   texPSM: 0, texTBW: 0,
   alpha: 0, test: 0, fba: 0, fogcol: 0, prmod: 0,
   iip: 0, tme: 0,
-  verbose: true,
+  verbose: false,
 
   init(canvas, log) {
     this.canvas = canvas;
@@ -46,7 +46,7 @@ const GS = {
     this.curUV = [0, 0];
     this.pendingUV = null;
     this.frameReady = false;
-    this.pendingRegs.length = 0;
+    this.qw = []; this.gif = null; this.gifDone = true; (this.vram ||= new Uint32Array(1 << 20)).fill(0);
     this.tex0 = null; this.tex1 = null; this.tex2 = null; this.clut = null;
     this.tex = null; this.texW = 0; this.texH = 0; this.texReady = false;
     this.texPSM = 0; this.texTBW = 0;
@@ -91,244 +91,73 @@ const GS = {
     }
   },
 
+  // GIFtag real de 128 bits; llegan palabras de 32.
   processGifData(v) {
-    if (this.verbose && this.log) {
-      this.log('GS_DATA 0x' + (v>>>0).toString(16).padStart(8,'0') +
-               ' pending=' + this.pendingRegs.length + ' primType=' + this.primType + ' q=' + this.queue.length);
-    }
-    if (this.pendingRegs.length > 0) {
-      const reg = this.pendingRegs.shift();
-      this.processGifReg(reg, v);
+    this.qw.push(v >>> 0);
+    if (this.qw.length < 4) return;
+    const [a, b, c, d] = this.qw.splice(0), g = this.gif;
+    if (!g) {
+      const nloop = a & 0x7FFF, flg = (b >>> 26) & 3, nreg = (b >>> 28) || 16;
+      this.eop = (a >>> 15) & 1;
+      if (nloop && flg === 0 && (b & 0x4000)) this.reg(0, (b >>> 15) & 0x7FF, 0);
+      this.gifDone = !nloop && !!this.eop;
+      if (nloop) this.gif = { left: flg >= 2 ? nloop : nloop * nreg, flg, nreg, i: 0, regs: [c, d] };
       return;
     }
-    const nreg = v & 7;
-    const regs = (v >>> 3) & 0xFFF;
-    const eop = (v >>> 15) & 1;
-    for (let i = 0; i < nreg; i++) {
-      const reg = (regs >>> (i * 4)) & 0xF;
-      this.pendingRegs.push(reg);
+    const next = () => { const r = (g.regs[g.i >> 3] >>> ((g.i & 7) * 4)) & 15; g.i = (g.i + 1) % g.nreg; g.left--; return r; };
+    if (g.flg >= 2) { this.image([a, b, c, d]); g.left--; }
+    else if (g.flg === 1) { this.reg(next(), a, b); if (g.left) this.reg(next(), c, d); }
+    else {
+      const r = next();
+      if (r === 0x0E) this.reg(c & 0xFF, a, b);
+      else if (r === 1) this.reg(1, (a & 255) | ((b & 255) << 8) | ((c & 255) << 16) | ((d & 255) << 24), 0);
+      else if (r === 3) this.reg(3, (a & 0x3FFF) | ((b & 0x3FFF) << 16), 0);
+      else if (r === 4 || r === 5) { if (!(d & 0x8000)) this.reg(5, (a & 0xFFFF) | ((b & 0xFFFF) << 16), 0); }
+      else if (r !== 0x0F) this.reg(r, a, b);
     }
-    if (nreg === 0) {
-      this.pendingRegs.length = 0;
-      this.flushPacket();
+    if (!g.left) { this.gif = null; this.gifDone = !!this.eop; }
+  },
+
+  reg(r, lo, hi) {
+    switch (r) {
+      case 0x00: this.primType = lo & 7; this.iip = (lo >>> 3) & 1; this.tme = (lo >>> 4) & 1; this.queue.length = 0; break;
+      case 0x01: this.curColor = [lo & 255, (lo >>> 8) & 255, (lo >>> 16) & 255]; break;
+      case 0x03: this.curUV = [(lo & 0x3FFF) / 16, ((lo >>> 16) & 0x3FFF) / 16]; break;
+      case 0x04: case 0x05: this.pushVertex((lo & 0xFFFF) - this.offsetX, (lo >>> 16) - this.offsetY); break;
+      case 0x06:
+        this.tex0 = { tbp: lo & 0x3FFF, tbw: (lo >>> 14) & 0x3F };
+        this.texW = 1 << ((lo >>> 26) & 15); this.texH = 1 << (((lo >>> 30) | (hi << 2)) & 15); this.texReady = true; break;
+      case 0x18: this.offsetX = lo & 0xFFFF; this.offsetY = hi & 0xFFFF; break;
+      case 0x50: this.blt = { bp: hi & 0x3FFF, bw: (hi >>> 16) & 0x3F, psm: (hi >>> 24) & 0x3F }; break;
+      case 0x51: this.dx = hi & 0x7FF; this.dy = (hi >>> 16) & 0x7FF; break;
+      case 0x52: this.rw = lo & 0xFFF; this.rh = hi & 0xFFF; break;
+      case 0x53: this.px = (lo & 3) === 0 ? 0 : -1; break;
     }
   },
 
-  processGifReg(reg, v) {
-    switch (reg) {
-      case 0x00: {
-        this.rgb[0] = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
-        this.primType = (v >>> 27) & 7;
-        this.iip = (v >>> 30) & 1;
-        this.tme = (v >>> 31) & 1;
-        this.queue.length = 0;
-        this.vtxCount = 0;
-        break;
-      }
-      case 0x01: {
-        this.curColor = [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF];
-        break;
-      }
-      case 0x02: break;
-      case 0x03: {
-        const u = v & 0x3FFF, vv = (v >>> 16) & 0x3FFF;
-        this.curUV = [u / 16, vv / 16];
-        if (this.pendingRegs.length > 0) {
-          const next = this.pendingRegs[0];
-          if (next === 0x05 || next === 0x06) {
-            this.pendingUV = this.curUV.slice();
-          }
-        }
-        break;
-      }
-      case 0x04: {
-        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
-        this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
-        break;
-      }
-      case 0x05: {
-        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
-        this.pushVertex((x & 0x7FF) << 4, (y & 0x7FF) << 4, this.curUV[0], this.curUV[1]);
-        break;
-      }
-      case 0x06: {
-        const tbp = v & 0x3FFF;
-        const tbw = (v >>> 14) & 0x3F;
-        const psm = (v >>> 20) & 0x3F;
-        const tw = (v >>> 26) & 0xF;
-        const th = (v >>> 30) & 0xF;
-        this.tex0 = { tbp, tbw, psm, tw: 1 << tw, th: 1 << th };
-        this.texW = 1 << tw; this.texH = 1 << th;
-        this.texPSM = psm; this.texTBW = tbw;
-        this.uploadTexture();
-        break;
-      }
-      case 0x07: break;
-      case 0x08: break;
-      case 0x09: break;
-      case 0x0A: this.fogcol = v; break;
-      case 0x0B: break;
-      case 0x0C: {
-        const x = v & 0xFFFF, y = (v >>> 16) & 0xFFFF;
-        this.pushVertex(x << 4, y << 4, this.curUV[0], this.curUV[1]);
-        break;
-      }
-      case 0x0D: break;
-      case 0x0E: break;
-      case 0x0F: break;
-      case 0x10: break;
-      case 0x11: {
-        this.offsetX = v & 0xFFFF;
-        this.offsetY = (v >>> 16) & 0xFFFF;
-        break;
-      }
-      case 0x12: break;
-      case 0x13: this.prmod = v; break;
-      case 0x14: break;
-      case 0x15: break;
-      case 0x16: break;
-      case 0x17: break;
-      case 0x18: {
-        this.scissorX1 = (v & 0x7FF) << 4;
-        this.scissorY1 = ((v >>> 16) & 0x7FF) << 4;
-        break;
-      }
-      case 0x19: break;
-      case 0x1A: {
-        this.scissorX2 = (v & 0x7FF) << 4;
-        this.scissorY2 = ((v >>> 16) & 0x7FF) << 4;
-        break;
-      }
-      case 0x1B: this.alpha = v; break;
-      case 0x1C: break;
-      case 0x1D: this.test = v; break;
-      case 0x1E: break;
-      case 0x1F: this.fba = v; break;
-      case 0x20: break;
-      case 0x21: break;
-      case 0x22: {
-        this.fbw = (v & 0x3F) * 64;
-        this.fbh = ((v >>> 6) & 0x3FF) * 2;
-        this.fbp = (v >>> 16) & 0x1FFF;
-        break;
-      }
-      case 0x23: break;
-      case 0x24: break;
-      case 0x25: break;
-      case 0x26: break;
-      case 0x27: break;
-      case 0x28: break;
-      case 0x29: this.flushPacket(); break;
-      case 0x2A: break;
-      case 0x30: break;
-      case 0x31: break;
-      case 0x32: break;
-      case 0x35: break;
-      case 0x36: break;
-      case 0x3F: break;
-      default: break;
-    }
-  },
-
-  uploadTexture() {
-    if (!this.tex0 || !this.texW || !this.texH) return;
-    if (typeof cpu === 'undefined') return;
-    const { tbp, tw, th, psm, tbw } = this.tex0;
-    const base = (tbp & 0x3FFF) * 256;
-    if (!this.tex || this.tex.length !== tw * th) this.tex = new Uint16Array(tw * th);
-    const W = tw, H = th;
-    const ram = cpu.ram;
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        let rgba = 0xFFFFFFFF;
-        if (psm === 0) {
-          const off = base + ((y * tbw + x) * 4);
-          if (off + 4 > ram.length) continue;
-          const r = ram[off], g = ram[off + 1], b = ram[off + 2], a = ram[off + 3];
-          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
-        } else if (psm === 2) {
-          const off = base + ((y * tbw + x) * 2);
-          if (off + 2 > ram.length) continue;
-          const v = ram[off] | (ram[off + 1] << 8);
-          const r = (v & 0x1F) << 3, g = ((v >>> 5) & 0x1F) << 3, b = ((v >>> 10) & 0x1F) << 3;
-          const a = (v >>> 15) ? 0xFF : 0;
-          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
-        } else if (psm === 0x13) {
-          const off = base + (y * tbw + x);
-          if (off >= ram.length) continue;
-          const idx = ram[off];
-          const clutBase = ((this.clut || 0) & 0x3FFF) * 64;
-          const cOff = clutBase + idx * 4;
-          if (cOff + 4 > ram.length) continue;
-          const r = ram[cOff], g = ram[cOff + 1], b = ram[cOff + 2], a = ram[cOff + 3];
-          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
-        } else if (psm === 0x14) {
-          const off = base + ((y * tbw + x) >> 1);
-          if (off >= ram.length) continue;
-          const byte = ram[off];
-          const idx = (x & 1) ? (byte >>> 4) : (byte & 0xF);
-          const clutBase = ((this.clut || 0) & 0x3FFF) * 64;
-          const cOff = clutBase + idx * 4;
-          if (cOff + 4 > ram.length) continue;
-          const r = ram[cOff], g = ram[cOff + 1], b = ram[cOff + 2], a = ram[cOff + 3];
-          rgba = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
-        }
-        const rr = (rgba & 0xFF) >> 3;
-        const gg = ((rgba >>> 8) & 0xFF) >> 3;
-        const bb = ((rgba >>> 16) & 0xFF) >> 3;
-        this.tex[y * W + x] = (bb << 10) | (gg << 5) | rr;
-      }
-    }
-    this.texReady = true;
-    if (this.verbose && this.log) {
-      let reds = 0, whites = 0, others = 0;
-      for (let i = 0; i < this.tex.length; i++) {
-        const v = this.tex[i];
-        const r = (v & 0x1F) << 3;
-        const g = ((v >>> 5) & 0x1F) << 3;
-        const b = ((v >>> 10) & 0x1F) << 3;
-        if (r > 200 && g < 50 && b < 50) reds++;
-        else if (r > 200 && g > 200 && b > 200) whites++;
-        else others++;
-      }
-      this.log('uploadTexture: ' + W + 'x' + H + ' psm=' + psm +
-               ' → ' + reds + ' rojos, ' + whites + ' blancos, ' + others + ' otros, total ' + this.tex.length);
+  image(words) {
+    const t = this.blt;
+    if (!t || t.psm !== 0 || this.px < 0) return;
+    for (const w of words) {
+      if (this.px >= this.rw * this.rh) return;
+      const x = this.dx + this.px % this.rw, y = this.dy + (this.px / this.rw | 0);
+      this.vram[(t.bp * 64 + y * t.bw * 64 + x) & 0xFFFFF] = w;
+      this.px++;
     }
   },
 
   sampleTex(u, v) {
-    if (!this.tex || !this.texW || !this.texH) return 0xFFFFFFFF;
-    const W = this.texW, H = this.texH;
-    const x = ((Math.floor(u) % W) + W) % W;
-    const y = ((Math.floor(v) % H) + H) % H;
-    const rgba16 = this.tex[y * W + x];
-    const r = (rgba16 & 0x1F) << 3, g = ((rgba16 >>> 5) & 0x1F) << 3, b = ((rgba16 >>> 10) & 0x1F) << 3;
-    return ((0xFF << 24) | (b << 16) | (g << 8) | r) >>> 0;
+    const x = Math.floor(u) & (this.texW - 1), y = Math.floor(v) & (this.texH - 1);
+    return (this.vram[(this.tex0.tbp * 64 + y * this.tex0.tbw * 64 + x) & 0xFFFFF] | 0xFF000000) >>> 0;
   },
 
-  pushVertex(x, y, u, v) {
-    let uu = u, vv = v;
-    if (this.pendingUV) {
-      uu = this.pendingUV[0];
-      vv = this.pendingUV[1];
-      this.pendingUV = null;
-    }
-    this.queue.push({ x, y, u: uu, v: vv, color: this.curColor.slice() });
-    this.vtxCount++;
-    if (this.primType === 2 && this.queue.length >= 3) {
-      const [a, b, c] = this.queue.splice(0, 3);
-      this.drawTriangle(a, b, c);
-    } else if (this.primType === 3 && this.queue.length >= 3) {
-      const [a, b, c] = this.queue.splice(0, 3);
-      this.drawTriangle(a, b, c);
-      this.queue.unshift(b, c);
-    } else if (this.primType === 4 && this.queue.length >= 3) {
-      const [a, b, c] = this.queue.splice(0, 3);
-      this.drawTriangle(a, b, c);
-      this.queue.unshift(a, c);
-    } else if (this.primType === 0 && this.queue.length >= 2) {
-      const [a, b] = this.queue.splice(0, 2);
-      this.drawSprite(a, b);
+  pushVertex(x, y) {
+    const q = this.queue, p = this.primType;
+    q.push({ x, y, u: this.curUV[0], v: this.curUV[1], color: this.curColor });
+    if (p === 6 && q.length === 2) { this.drawSprite(q[0], q[1]); q.length = 0; }
+    else if (p >= 3 && p <= 5 && q.length === 3) {
+      this.drawTriangle(q[0], q[1], q[2]);
+      if (p === 3) q.length = 0; else q.splice(p === 4 ? 0 : 1, 1);
     }
   },
 
@@ -338,7 +167,7 @@ const GS = {
   },
 
   drawSprite(a, b) {
-    const x1 = a.x >>> 4, y1 = a.y >>> 4, x2 = b.x >>> 4, y2 = b.y >>> 4;
+    const x1 = a.x >> 4, y1 = a.y >> 4, x2 = b.x >> 4, y2 = b.y >> 4;
     const [xs, xe] = x1 < x2 ? [x1, x2] : [x2, x1];
     const [ys, ye] = y1 < y2 ? [y1, y2] : [y2, y1];
     this.fillSprite(xs, ys, xe - xs, ye - ys, a, b);
@@ -351,9 +180,9 @@ const GS = {
   },
 
   fillTriangle(a, b, c) {
-    const x1 = a.x >>> 4, y1 = a.y >>> 4;
-    const x2 = b.x >>> 4, y2 = b.y >>> 4;
-    const x3 = c.x >>> 4, y3 = c.y >>> 4;
+    const x1 = a.x >> 4, y1 = a.y >> 4;
+    const x2 = b.x >> 4, y2 = b.y >> 4;
+    const x3 = c.x >> 4, y3 = c.y >> 4;
     const useTex = this.tme && this.tex0 && this.texReady;
     const useGouraud = this.iip === 1;
     if (this.verbose && this.log) {
