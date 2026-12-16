@@ -16,6 +16,7 @@ class R5900 {
     this.hwDv = new DataView(this.hw.buffer);
     this.gpr = new Uint32Array(32 * 4);
     this.fpr = new Float32Array(32);
+    this.fpi = new Int32Array(this.fpr.buffer);
     this.fcr31 = 0;
     this.fpcond = false;
     this.hi = 0; this.lo = 0;
@@ -52,14 +53,17 @@ class R5900 {
     }
   }
   fget(r) { return this.fpr[r]; }
-  fset(r, v) { if (r) this.fpr[r] = Math.fround(v); }
+  fset(r, v) { this.fpr[r] = v; }
 
   region(addr) {
-    const a = addr >>> 0;
-    if ((a & 0x1FFFFFFF) < RAM_SIZE) return { kind: 'ram', off: (a & 0x1FFFFFFF) >>> 0 };
+    const v = addr >>> 0;
+    if (v >= 0x70000000 && v < 0x70004000) return { kind: 'hw', off: 0xE00000 + (v & 0x3FFF) };
+    const a = v & 0x1FFFFFFF;
+    if (a < RAM_SIZE) return { kind: 'ram', off: a };
+    if (a >= 0x12000000 && a < 0x12002000) return { kind: 'hw', off: 0x12000 + (a - 0x12000000) };
     if (a >= 0x1FC00000 && a < 0x20000000) return { kind: 'bios', off: (a - 0x1FC00000) >>> 0 };
     if (a >= 0x10000000 && a < 0x11000000) return { kind: 'hw', off: (a - 0x10000000) >>> 0 };
-    if (a >= 0x11000000 && a < 0x11010000) return { kind: 'hw', off: ((a - 0x11000000) & 0xFFFF) >>> 0 };
+    if (a >= 0x11000000 && a < 0x11010000) return { kind: 'hw', off: 0xD00000 + (a & 0xFFFF) };
     const key = 'unmapped@' + hex(a & 0xFFFF0000);
     if (!this.hwLog.has(key)) {
       this.hwLog.add(key);
@@ -132,7 +136,9 @@ class R5900 {
       case 0x16: if (a <= 0) this.npc = tgt; break;
       case 0x17: if (a > 0) this.npc = tgt; break;
       case 0x1C: this.special2(ins, pc, rd, sh, a, b); break;
-      case 0x1F: this.special3(ins, pc, rd, sh, a, b); break;
+      case 0x19: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
+      case 0x1E: { const e = (a + simm) & ~15; for (let i = 0; i < 4; i++) { const w = this.read32(e + 4 * i); if (rt) this.gpr[rt * 4 + i] = w; } break; }
+      case 0x1F: { const e = (a + simm) & ~15; for (let i = 0; i < 4; i++) this.write32(e + 4 * i, this.gpr[rt * 4 + i]); break; }
       case 0x20: this.set(rt, (this.read8(a + simm) << 24) >> 24); break;
       case 0x21: this.set(rt, (this.read16(a + simm) << 16) >> 16); break;
       case 0x22: this.set(rt, this.lwl(a + simm, b)); break;
@@ -147,12 +153,12 @@ class R5900 {
       case 0x2E: this.swr(a + simm, b); break;
       case 0x2F: break;
       case 0x30: this.set(rt, this.read32(a + simm) | 0); break;
-      case 0x31: break;
+      case 0x31: this.fpi[rt] = this.read32(a + simm); break;
       case 0x33: break;
-      case 0x37: break;
+      case 0x37: if (rt) { this.gpr[rt * 4] = this.read32(a + simm); this.gpr[rt * 4 + 1] = this.read32(a + simm + 4); } break;
       case 0x38: this.write32(a + simm, b); break;
-      case 0x39: break;
-      case 0x3F: break;
+      case 0x39: this.write32(a + simm, this.fpi[rt]); break;
+      case 0x3F: this.write32(a + simm, this.gpr[rt * 4]); this.write32(a + simm + 4, this.gpr[rt * 4 + 1]); break;
       default: this.unimplemented(ins, pc);
     }
   }
@@ -191,27 +197,26 @@ class R5900 {
       case 0x12: this.set(rd, this.lo); break;
       case 0x13: this.lo = a; break;
       case 0x18: { const p = BigInt(a) * BigInt(b);
-        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); break; }
+        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break; }
       case 0x19: { const p = BigInt(a >>> 0) * BigInt(b >>> 0);
-        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); break; }
+        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break; }
       case 0x1A: if (b !== 0) { this.lo = (a / b) | 0; this.hi = (a % b) | 0; } break;
       case 0x1B: if (b !== 0) { const x = a >>> 0, y = b >>> 0;
         this.lo = Math.floor(x / y) | 0; this.hi = (x % y) | 0; } break;
       case 0x20: case 0x21: this.set(rd, a + b); break;
       case 0x22: case 0x23: this.set(rd, a - b); break;
-      case 0x24: this.set(rd, a & b); break;
-      case 0x25: this.set(rd, a | b); break;
-      case 0x26: this.set(rd, a ^ b); break;
-      case 0x27: this.set(rd, ~(a | b)); break;
+      case 0x24: case 0x25: case 0x26: case 0x27: {
+        const s0 = (ins >>> 21) & 31, t0 = (ins >>> 16) & 31, f = ins & 63;
+        for (let i = 0; i < 2; i++) { const x = this.gpr[s0 * 4 + i], y = this.gpr[t0 * 4 + i];
+          if (rd) this.gpr[rd * 4 + i] = f === 0x24 ? x & y : f === 0x25 ? x | y : f === 0x26 ? x ^ y : ~(x | y); }
+        break; }
       case 0x2A: this.set(rd, a < b ? 1 : 0); break;
       case 0x2B: this.set(rd, (a >>> 0) < (b >>> 0) ? 1 : 0); break;
-      case 0x2C: case 0x2D: this.set(rd, a + b); break;
-      case 0x2E: case 0x2F: this.set(rd, a - b); break;
-      case 0x38: this.set(rd, b << sh); break;
-      case 0x3A: this.set(rd, b >>> sh); break;
-      case 0x3C: this.set(rd, b << sh); break;
-      case 0x3E: this.set(rd, b >>> sh); break;
-      case 0x3F: this.set(rd, b >> sh); break;
+      case 0x2C: case 0x2D: this.set64(rd, this.get64((ins >>> 21) & 31) + this.get64((ins >>> 16) & 31)); break;
+      case 0x2E: case 0x2F: this.set64(rd, this.get64((ins >>> 21) & 31) - this.get64((ins >>> 16) & 31)); break;
+      case 0x38: case 0x3C: this.set64(rd, this.get64((ins >>> 16) & 31) << BigInt(sh + (ins & 4 ? 32 : 0))); break;
+      case 0x3A: case 0x3E: this.set64(rd, this.get64((ins >>> 16) & 31) >> BigInt(sh + (ins & 4 ? 32 : 0))); break;
+      case 0x3B: case 0x3F: this.set64(rd, BigInt.asIntN(64, this.get64((ins >>> 16) & 31)) >> BigInt(sh + (ins & 4 ? 32 : 0))); break;
       default: this.unimplemented(ins, pc);
     }
   }
@@ -237,16 +242,6 @@ class R5900 {
     }
   }
 
-  special3(ins, pc, rd, sh, a, b) {
-    switch (ins & 63) {
-      case 0x00: { const size = rd + 1; const mask = size >= 32 ? 0xFFFFFFFF : ((1 << size) - 1);
-        this.set(rt, (a >>> sh) & mask); break; }
-      case 0x04: { const size = rd + 1; const mask = size >= 32 ? 0xFFFFFFFF : ((1 << size) - 1);
-        this.set(rt, (a & mask) << sh); break; }
-      default: break;
-    }
-  }
-
   cop0Op(ins, pc, rs, rt, rd, sh) {
     switch (rs) {
       case 0x00: this.set(rt, this.cop0[rd] | 0); break;
@@ -258,7 +253,7 @@ class R5900 {
 
   cop1Op(ins, pc, rs, rt, rd, sh) {
     switch (rs) {
-      case 0x00: this.set(rt, this.fpr[rd] | 0); break;
+      case 0x00: this.set(rt, this.fpi[rd]); break;
       case 0x02: this.set(rt, rd === 31 ? this.fcr31 : 0); break;
       case 0x04: { const buf = new ArrayBuffer(4); new DataView(buf).setUint32(0, this.get(rt) >>> 0, true); this.fpr[rd] = new DataView(buf).getFloat32(0, true); break; }
       case 0x06: if (rd === 31) this.fcr31 = this.get(rt) >>> 0; break;
@@ -275,13 +270,14 @@ class R5900 {
 
   cop1Arith(ins, pc, rs, rt, rd, sh) {
     const fn = ins & 0x3F;
-    const a = this.fpr[rt], b = this.fpr[rd];
+    const a = this.fpr[rt], b = this.fpr[rd]; // a = ft, b = fs
+    if (rs === 0x14) { if (fn === 0x20) this.fpr[sh] = this.fpi[rd]; return; }
     switch (fn) {
       case 0x00: this.fset(sh, a + b); break;
-      case 0x01: this.fset(sh, a - b); break;
+      case 0x01: this.fset(sh, b - a); break;
       case 0x02: this.fset(sh, a * b); break;
-      case 0x03: this.fset(sh, b !== 0 ? a / b : 0); break;
-      case 0x04: this.fset(sh, Math.sqrt(Math.abs(b))); break;
+      case 0x03: this.fset(sh, a !== 0 ? b / a : 0); break;
+      case 0x04: this.fset(sh, Math.sqrt(Math.abs(a))); break;
       case 0x05: this.fset(sh, Math.abs(b)); break;
       case 0x06: this.fset(sh, b); break;
       case 0x07: this.fset(sh, -b); break;
@@ -290,13 +286,11 @@ class R5900 {
       case 0x0A: case 0x0E: this.fset(sh, Math.ceil(b)); break;
       case 0x0B: case 0x0F: this.fset(sh, Math.floor(b)); break;
       case 0x20: case 0x21: case 0x22: this.fset(sh, b); break;
-      case 0x24: this.fset(sh, Math.trunc(b)); break;
-      case 0x30: this.fpcond = a < b; break;
-      case 0x31: this.fpcond = a <= b; break;
-      case 0x32: this.fpcond = a === b; break;
-      case 0x34: this.fpcond = !(a < b); break;
-      case 0x35: this.fpcond = !(a <= b); break;
-      case 0x36: this.fpcond = a !== b; break;
+      case 0x24: this.fpi[sh] = Math.trunc(b); break;
+      case 0x30: this.fpcond = false; break;
+      case 0x32: this.fpcond = b === a; break;
+      case 0x34: this.fpcond = b < a; break;
+      case 0x36: this.fpcond = b <= a; break;
       default: break;
     }
   }
@@ -337,8 +331,7 @@ class R5900 {
   lwl(addr, cur) {
     const aligned = addr & ~3, shift = (addr & 3) * 8;
     const w = this.read32(aligned);
-    const mask = 0xFFFFFFFF >>> (24 - shift);
-    return ((w << (24 - shift)) | (cur & ~mask)) | 0;
+    return ((w << (24 - shift)) | (cur & (0x00FFFFFF >>> shift))) | 0;
   }
   lwr(addr, cur) {
     const aligned = addr & ~3, shift = (addr & 3) * 8;
@@ -355,8 +348,8 @@ class R5900 {
   swr(addr, val) {
     const aligned = addr & ~3, shift = (addr & 3) * 8;
     const cur = this.read32(aligned);
-    const mask = 0xFFFFFFFF >>> shift;
-    this.write32(aligned, (((val << shift) | (cur & ~mask)) | 0) >>> 0);
+    const keep = shift ? 0xFFFFFFFF >>> (32 - shift) : 0;
+    this.write32(aligned, ((val << shift) | (cur & keep)) >>> 0);
   }
 
   run(maxSteps) {
