@@ -121,6 +121,7 @@ const VU = {
         if (x === 0x33C) { if (ft) for (let c = 0; c < 4; c++) if (dest & (8 >> c)) this.vf[ft * 4 + c] = this.vf[fs * 4 + c]; return; }
         if (x === 0x37C) { this.loadQ(ft, dest, this.vi[is]); return this.setVI(is, this.vi[is] + 1); }
         if (x === 0x37D) { this.storeQ(fs, dest, this.vi[it]); return this.setVI(it, this.vi[it] + 1); }
+        if (x === 0x6BC) return this.setVI(it, this.top || 0);
         if (x === 0x6FC) {
           const addr = this.quad(this.vi[is]);
           this.log('  VU1 XGKICK: addr=0x' + addr.toString(16) + ' (VI[' + is + '])');
