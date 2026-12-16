@@ -71,14 +71,14 @@ function createKernel(cpu, log) {
   function vif1ExecCommand(cmd) {
     const baseCmd = cmd & 0x7F;
     switch (baseCmd) {
-      case 0x00: break;                     // NOP
-      case 0x01: vif1.cycl = cmd; break;    // STCYCL
-      case 0x02: vif1.itop = cmd; break;    // ITOP
-      case 0x03: vif1.mode = cmd & 3; break; // STMOD
-      case 0x04: vif1.mask = cmd; break;    // STMASK
-      case 0x05: vif1.row = cmd; break;     // STROW
-      case 0x06: vif1.col = cmd; break;     // STCOL
-      case 0x08: case 0x09: vif1.itop = cmd; break; // DIRECT / DIRECTHL
+      case 0x00: break;
+      case 0x01: vif1.cycl = cmd; break;
+      case 0x02: vif1.itop = cmd; break;
+      case 0x03: vif1.mode = cmd & 3; break;
+      case 0x04: vif1.mask = cmd; break;
+      case 0x05: vif1.row = cmd; break;
+      case 0x06: vif1.col = cmd; break;
+      case 0x08: case 0x09: vif1.itop = cmd; break;
       case 0x10: log('  VIF1 FLUSH'); break;
       case 0x11: log('  VIF1 FLUSHEND'); break;
       case 0x13: {
@@ -103,16 +103,16 @@ function createKernel(cpu, log) {
         }
         break;
       }
-      case 0x15: break; // MSCNT
+      case 0x15: break;
       default: break;
     }
   }
 
-  // --- VIF1: inicia un UNPACK (guarda estado para ejecutar cuando lleguen los datos) ---
+  // --- VIF1: inicia un UNPACK ---
   function vif1StartUnpack(cmd) {
     const usn = cmd & 3;
     const vn = (cmd >>> 2) & 3;
-    const flg = (cmd >>> 4) & 1;  // 0 = 32-bit, 1 = 16-bit
+    const flg = (cmd >>> 4) & 1;
     const num = (cmd >>> 8) & 0xFF;
     const nloop = vif1.nloop === 0 ? 1 : vif1.nloop;
     const elemSize = flg === 0 ? 4 : 2;
@@ -147,7 +147,6 @@ function createKernel(cpu, log) {
                        (src[srcOff+2] << 16) | (src[srcOff+3] << 24)) >>> 0;
               srcOff += 4;
             } else {
-              // 16-bit: sign-extend to 32-bit
               let val16 = src[srcOff] | (src[srcOff+1] << 8);
               val32 = (val16 & 0x8000) ? ((val16 | 0xFFFF0000) >>> 0) : (val16 >>> 0);
               srcOff += 2;
@@ -169,7 +168,6 @@ function createKernel(cpu, log) {
 
   // --- VIF1: recibe una palabra del DMAC ---
   function vif1ReceiveWord(w) {
-    // Si estamos esperando el valor de BASE/OFST (comandos 0x17/0x18)
     if (vif1.pendingValueCommand !== null) {
       if (vif1.pendingValueCommand === 0x17) {
         vif1.base = w >>> 0; vif1.ofst = 0;
@@ -182,7 +180,6 @@ function createKernel(cpu, log) {
       return;
     }
 
-    // Si hay un UNPACK pendiente, esta palabra es data
     if (vif1.pendingUnpack) {
       vif1.pendingUnpack.buf.push(
         w & 0xFF, (w >>> 8) & 0xFF, (w >>> 16) & 0xFF, (w >>> 24) & 0xFF
@@ -192,7 +189,6 @@ function createKernel(cpu, log) {
       return;
     }
 
-    // Sino, es un nuevo comando
     const baseCmd = w & 0x7F;
     if (baseCmd >= 0x60) {
       vif1StartUnpack(w);
@@ -203,7 +199,7 @@ function createKernel(cpu, log) {
     }
   }
 
-  // --- DMAC: envío al periférico ---
+  // --- DMAC ---
   function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
     if (ch === 2) {
       log('  GIF word 0x' + (w0>>>0).toString(16).padStart(8,'0'));
@@ -286,7 +282,6 @@ function createKernel(cpu, log) {
     return false;
   }
 
-  // --- Escritura a hardware ---
   function onHwWrite(off, v) {
     off &= (HW_SIZE - 1);
 
@@ -320,7 +315,6 @@ function createKernel(cpu, log) {
     if (off === HW.VIF1_BASE) { vif1.base = v >>> 0; vif1.ofst = 0; log('  VIF1_BASE = ' + hx(v)); return; }
     if (off === HW.VIF1_OFST) { vif1.ofst = v >>> 0; log('  VIF1_OFST = ' + hx(v)); return; }
 
-    // Otros
     if (off === HW.INTC_STAT) k.intr &= ~v;
     else if (off === HW.INTC_MASK) k.intrMask = v;
     else if (off === HW.GS_CSR) k.gsCsr = v;
@@ -337,17 +331,22 @@ function createKernel(cpu, log) {
     else if (off === HW.SIF_CTRL) k.sifCtrl = v;
   }
 
-  // Intercepta escrituras a hardware para GS y kernel
+  // Intercepta escrituras a hardware.
+  // IMPORTANTE: el rango GIF es 0x3000..0x30FF (solo 256 bytes).
+  // 0x3800..0x38FF es VIF0 y 0x3C00..0x3CFF es VIF1 — NO son GIF.
   const origWrite32 = cpu.write32.bind(cpu);
   cpu.write32 = function (addr, v) {
     const r = this.region(addr);
     if (r.kind === 'hw') {
-      if (r.off >= 0x3000 && r.off < 0x4000) {
+      if (r.off >= 0x3000 && r.off < 0x3100) {
+        // Solo GIF
         if (typeof GS !== 'undefined' && GS.writeGif) GS.writeGif(r.off - 0x3000, v);
       } else if (r.off >= 0x12000 && r.off < 0x14000) {
+        // GS privilegiado
         if (typeof GS !== 'undefined' && GS.writePriv) GS.writePriv(r.off - 0x12000, v);
         onHwWrite(r.off, v);
       } else {
+        // Todo lo demás (DMAC, VIF0, VIF1, INTC, SIF, GS CSR, ...)
         onHwWrite(r.off, v);
       }
     }
@@ -506,4 +505,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-      }
+                        }
