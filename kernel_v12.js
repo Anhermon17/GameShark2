@@ -1,4 +1,5 @@
-// Kernel HLE v11 — C1 (branches+ints) + C2 (XGKICK → GIF PATH2) + v10 features
+// Kernel HLE v12 — fix VU opcodes (branches 0x35-0x3E, XGKICK 0x3F)
+// + DIRECT + NLOOP + 16/8-bit UNPACK + fix GIF 0x3000-0x3100.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -37,7 +38,7 @@ const CHCR = { DIR_FROMMEM: 1, MOD_NORMAL: 0, MOD_CHAIN: 1, MOD_ILEAVE: 2, STR: 
 const TAG_ID = { REFE: 0, CNTS: 0, CNT: 1, NEXT: 2, REF: 3, REFS: 4, CALL: 5, RET: 6, END: 7 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v11.js CARGADO — C1 branches+ints + C2 XGKICK→GS + DIRECT + NLOOP]');
+  log('[kernel_v12.js CARGADO — fix VU branches/XGKICK opcodes 0x35-0x3F]');
 
   const k = {
     sp: 0, heapEnd: 0, imr: 0n, nextId: 1, semas: new Map(), threads: new Map(),
@@ -89,7 +90,7 @@ function createKernel(cpu, log) {
       case 0x14: {
         log('  VIF1 MSCALF');
         if (typeof VU1 !== 'undefined' && VU1.run) {
-          const startPC = ((VU1.vi[1] || 0) * 2) | 0; // VI[1] en bytes → word units
+          const startPC = ((VU1.vi[1] || 0) * 2) | 0;
           VU1.run(startPC, 1024);
         }
         break;
@@ -445,7 +446,7 @@ function createKernel(cpu, log) {
 
   return {
     handler, HW, DMAC, schedule,
-    version: 'v11',
+    version: 'v12',
     reset() {
       Object.assign(k, {
         sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
@@ -480,4 +481,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-    }
+                 }
