@@ -243,7 +243,10 @@ function createKernel(cpu, log) {
     0x01: () => {}, 0x02: () => { k.vsync = 0; },
     0x04: () => { cpu.halted = true; },
     0x06: () => { throw new Error('LoadExecPS2: no implementado'); },
-    0x07: () => { throw new Error('ExecPS2: no implementado'); },
+    0x07: () => { // ExecPS2(entrada, gp, argc, argv)
+      const entry = arg(0) >>> 0, gp = arg(1), argc = arg(2), argv = arg(3);
+      cpu.pc = entry; cpu.npc = (entry + 4) >>> 0; cpu.set(28, gp); cpu.set(4, argc); cpu.set(5, argv);
+    },
     0x10: () => { k.nextId++; ret(k.nextId - 1); }, 0x11: () => ret(0),
     0x12: () => { k.nextId++; ret(k.nextId - 1); }, 0x13: () => ret(0),
     0x14: () => { k.intrMask |= (1 << (arg(0) & 15)); ret(1); },
@@ -277,15 +280,16 @@ function createKernel(cpu, log) {
     0x32: () => { ret(0); },
     0x33: () => ret(0), 0x35: () => ret(0),
     0x37: () => ret(0), 0x39: () => ret(0), 0x3B: () => ret(0),
-    0x3C: () => {
+    0x3C: () => { // SetupThread: devuelve el puntero de pila, no el id del hilo
       const stack = arg(1), size = arg(2);
-      k.sp = (stack === 0xFFFFFFFF) ? RAM_SIZE - size : stack + size;
+      k.stackBase = stack === -1 ? RAM_SIZE - size : stack >>> 0;
+      k.sp = (k.stackBase + size) & ~15;
       k.mainThreadId = k.nextId++; k.currentThread = k.mainThreadId;
       k.threads.set(k.mainThreadId, { id: k.mainThreadId, status: 1, prio: 0, func: 0,
-                                      stack: k.sp, size, gp: 0, ctx: null });
-      ret(k.mainThreadId);
+                                      stack: k.stackBase, size, gp: arg(0), ctx: null });
+      ret(k.sp);
     },
-    0x3D: () => { const p = arg(0), size = arg(1); k.heapEnd = (p === 0xFFFFFFFF) ? k.sp : (p + size) >>> 0; ret(k.heapEnd); },
+    0x3D: () => { const start = arg(0) >>> 0, size = arg(1); k.heapEnd = size === -1 ? k.stackBase : (start + size) >>> 0; ret(k.heapEnd); },
     0x3E: () => ret(k.heapEnd),
     0x40: () => {
       const p = arg(0), id = k.nextId++;
