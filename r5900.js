@@ -101,6 +101,7 @@ class R5900 {
 
   step() {
     const pc = this.pc;
+    if ((pc & 0x1FFFFFFF) < 0x80000) throw new Error('Salto inválido a 0x' + hex(pc) + ' (ra=0x' + hex(this.get(31)) + ', sp=0x' + hex(this.get(29)) + ')');
     const ins = this.read32(pc);
     this.pc = this.npc;
     this.npc = (this.npc + 4) >>> 0;
@@ -131,12 +132,14 @@ class R5900 {
       case 0x10: this.cop0Op(ins, pc, rs, rt, rd, sh); break;
       case 0x11: this.cop1Op(ins, pc, rs, rt, rd, sh); break;
       case 0x12: this.cop2Op(ins, pc, rs, rt, rd, sh); break;
-      case 0x14: if (a === b) this.npc = tgt; break;
-      case 0x15: if (a !== b) this.npc = tgt; break;
-      case 0x16: if (a <= 0) this.npc = tgt; break;
-      case 0x17: if (a > 0) this.npc = tgt; break;
+      case 0x14: if (a === b) this.npc = tgt; else this.annul(); break;
+      case 0x15: if (a !== b) this.npc = tgt; else this.annul(); break;
+      case 0x16: if (a <= 0) this.npc = tgt; else this.annul(); break;
+      case 0x17: if (a > 0) this.npc = tgt; else this.annul(); break;
       case 0x1C: this.special2(ins, pc, rd, sh, a, b); break;
       case 0x19: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
+      case 0x1A: case 0x1B: case 0x2C: case 0x2D: this.unaligned(op, (a + simm) >>> 0, rt); break;
+      case 0x27: this.set64(rt, BigInt(this.read32(a + simm) >>> 0)); break;
       case 0x1E: { const e = (a + simm) & ~15; for (let i = 0; i < 4; i++) { const w = this.read32(e + 4 * i); if (rt) this.gpr[rt * 4 + i] = w; } break; }
       case 0x1F: { const e = (a + simm) & ~15; for (let i = 0; i < 4; i++) this.write32(e + 4 * i, this.gpr[rt * 4 + i]); break; }
       case 0x20: this.set(rt, (this.read8(a + simm) << 24) >> 24); break;
@@ -163,12 +166,26 @@ class R5900 {
     }
   }
 
+  annul() { this.pc = this.npc; this.npc = (this.npc + 4) >>> 0; }
+
+  read64m(e) { return BigInt(this.read32(e)) | (BigInt(this.read32(e + 4)) << 32n); }
+  write64m(e, v) { this.write32(e, Number(v & 0xFFFFFFFFn)); this.write32(e + 4, Number((v >> 32n) & 0xFFFFFFFFn)); }
+  unaligned(op, ea, rt) { // LDL, LDR, SDL, SDR
+    const e = (ea & ~7) >>> 0, s = BigInt((ea & 7) * 8), M = 0xFFFFFFFFFFFFFFFFn, m = this.read64m(e), r = this.get64(rt);
+    if (op === 0x1A) this.set64(rt, (r & (0x00FFFFFFFFFFFFFFn >> s)) | (m << (56n - s)));
+    else if (op === 0x1B) this.set64(rt, (m >> s) | (r & ~(M >> s)));
+    else if (op === 0x2C) this.write64m(e, (m & ~(M >> (56n - s))) | (r >> (56n - s)));
+    else this.write64m(e, (m & ((1n << s) - 1n)) | ((r << s) & M));
+  }
+
   regimm(ins, pc, rt, a, tgt) {
     switch (rt) {
       case 0x00: if (a < 0) this.npc = tgt; break;
       case 0x01: if (a >= 0) this.npc = tgt; break;
-      case 0x02: if (a < 0) this.npc = tgt; break;
-      case 0x03: if (a >= 0) this.npc = tgt; break;
+      case 0x02: if (a < 0) this.npc = tgt; else this.annul(); break;
+      case 0x12: this.set(31, pc + 8); if (a < 0) this.npc = tgt; else this.annul(); break;
+      case 0x03: if (a >= 0) this.npc = tgt; else this.annul(); break;
+      case 0x13: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; else this.annul(); break;
       case 0x10: this.set(31, pc + 8); if (a < 0) this.npc = tgt; break;
       case 0x11: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; break;
       default: break;
@@ -183,6 +200,9 @@ class R5900 {
       case 0x04: this.set(rd, b << (a & 31)); break;
       case 0x06: this.set(rd, b >>> (a & 31)); break;
       case 0x07: this.set(rd, b >> (a & 31)); break;
+      case 0x14: case 0x16: case 0x17: {
+        const x = this.get64((ins >>> 16) & 31), n = BigInt(a & 63), f = ins & 63;
+        this.set64(rd, f === 0x14 ? x << n : f === 0x16 ? x >> n : BigInt.asIntN(64, x) >> n); break; }
       case 0x08: this.npc = a >>> 0; break;
       case 0x09: this.set(rd, pc + 8); this.npc = a >>> 0; break;
       case 0x0A: if (b === 0) this.set(rd, a); break;
@@ -262,6 +282,7 @@ class R5900 {
         const cond = this.fpcond;
         const take = (tf && cond) || (!tf && !cond);
         if (take) this.npc = (pc + 4 + (((ins << 16) >> 16) << 2)) >>> 0;
+        else if (rt & 2) this.annul();
         break;
       }
       default: this.cop1Arith(ins, pc, rs, rt, rd, sh); break;
