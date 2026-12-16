@@ -1,5 +1,5 @@
-// Kernel HLE v8 — NLOOP + 16-bit UNPACK + fix GIF 0x3000-0x3100.
-// IMPORTANTE: se llama kernel_v8.js para forzar cache-bypass en el navegador.
+// Kernel HLE v9 — encoding VIF correcto (FLG bits 0-1, VN bits 2-3 con 0=S..3=V4),
+// 8-bit UNPACK, NLOOP, fix GIF 0x3000-0x3100.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -38,7 +38,7 @@ const CHCR = { DIR_FROMMEM: 1, MOD_NORMAL: 0, MOD_CHAIN: 1, MOD_ILEAVE: 2, STR: 
 const TAG_ID = { REFE: 0, CNTS: 0, CNT: 1, NEXT: 2, REF: 3, REFS: 4, CALL: 5, RET: 6, END: 7 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v8.js CARGADO — NLOOP + 16-bit + fix GIF 0x3000-0x3100]');
+  log('[kernel_v9.js CARGADO — FLG/VN encoding correcto + 8-bit UNPACK + NLOOP]');
 
   const k = {
     sp: 0, heapEnd: 0, imr: 0n, nextId: 1, semas: new Map(), threads: new Map(),
@@ -110,31 +110,35 @@ function createKernel(cpu, log) {
   }
 
   function vif1StartUnpack(cmd) {
-    const usn = cmd & 3;
+    const flg = cmd & 3;
     const vn = (cmd >>> 2) & 3;
-    const flg = (cmd >>> 4) & 1;
+    const mask = (cmd >>> 4) & 1;
     const num = (cmd >>> 8) & 0xFF;
+
     const nloop = vif1.nloop === 0 ? 1 : vif1.nloop;
-    const elemSize = flg === 0 ? 4 : 2;
-    const numElems = vn === 0 ? 4 : (vn === 1 ? 3 : (vn === 2 ? 2 : 1));
+    const elemSize = flg === 0 ? 4 : (flg === 1 ? 2 : 1);
+    const numElems = vn === 0 ? 1 : (vn === 1 ? 2 : (vn === 2 ? 3 : 4));
     const count = num === 0 ? 256 : num;
     const totalBytes = nloop * count * numElems * elemSize;
     const totalWords = Math.ceil(totalBytes / 4);
+
+    const fmtName = ['S', 'V2', 'V3', 'V4'][vn] + '-' + [32, 16, 8][flg];
     vif1.pendingUnpack = {
-      cmd, usn, vn, flg, num, nloop, elemSize, numElems, count,
+      cmd, flg, vn, mask, num, nloop, elemSize, numElems, count,
       buf: [], remaining: totalWords, totalBytes,
     };
-    log('  VIF1 UNPACK start: cmd=' + hx(cmd) + ' NLOOP=' + nloop + ' NUM=' + count +
-        ' vn=' + vn + ' flg=' + flg + ' usn=' + usn + ' → ' + totalBytes +
-        ' bytes (' + totalWords + ' words)');
+    log('  VIF1 UNPACK start: cmd=' + hx(cmd) + ' (' + fmtName + ') NLOOP=' + nloop +
+        ' NUM=' + count + ' mask=' + mask + ' → ' + totalBytes + ' bytes (' + totalWords + ' words)');
   }
 
   function vif1ExecUnpack() {
     const pu = vif1.pendingUnpack;
     if (!pu) return;
-    const { cmd, vn, flg, nloop, elemSize, numElems, count, buf } = pu;
+    const { nloop, elemSize, numElems, count, buf, vn, flg } = pu;
     const src = buf;
     let srcOff = 0;
+    const fmtName = ['S', 'V2', 'V3', 'V4'][vn] + '-' + [32, 16, 8][flg];
+
     if (typeof VU1 !== 'undefined' && VU1.mem) {
       for (let iter = 0; iter < nloop; iter++) {
         let addr = (vif1.base + vif1.ofst) & (VU1.memSize - 1);
@@ -145,10 +149,14 @@ function createKernel(cpu, log) {
               val32 = (src[srcOff] | (src[srcOff+1] << 8) |
                        (src[srcOff+2] << 16) | (src[srcOff+3] << 24)) >>> 0;
               srcOff += 4;
-            } else {
-              let val16 = src[srcOff] | (src[srcOff+1] << 8);
+            } else if (elemSize === 2) {
+              const val16 = src[srcOff] | (src[srcOff+1] << 8);
               val32 = (val16 & 0x8000) ? ((val16 | 0xFFFF0000) >>> 0) : (val16 >>> 0);
               srcOff += 2;
+            } else {
+              const val8 = src[srcOff];
+              val32 = (val8 & 0x80) ? ((val8 | 0xFFFFFF00) >>> 0) : (val8 >>> 0);
+              srcOff += 1;
             }
             VU1.mem[(addr + e*4) & (VU1.memSize - 1)]     = val32 & 0xFF;
             VU1.mem[(addr + e*4 + 1) & (VU1.memSize - 1)] = (val32 >>> 8) & 0xFF;
@@ -160,8 +168,8 @@ function createKernel(cpu, log) {
         vif1.ofst += count * numElems * 4;
       }
     }
-    log('  VIF1 UNPACK done: ' + nloop + ' × ' + count + ' × ' + numElems + ' = ' +
-        (nloop * count * numElems) + ' elems, ' + srcOff + ' bytes, ofst→' + hx(vif1.ofst));
+    log('  VIF1 UNPACK done: ' + fmtName + ' ' + nloop + ' × ' + count + ' × ' + numElems +
+        ' = ' + (nloop * count * numElems) + ' elems, ' + srcOff + ' bytes, ofst→' + hx(vif1.ofst));
     vif1.pendingUnpack = null;
   }
 
@@ -302,7 +310,6 @@ function createKernel(cpu, log) {
     if (off === DMAC.CTRL) { k.dmacCtrl = v >>> 0; return; }
     if (off === DMAC.STAT) { k.dmacStat &= ~v; return; }
 
-    // VIF1 registros MMIO (direcciones corregidas: BASE=0x3C90, OFST=0x3CA0, NUM=0x3C50)
     if (off === HW.VIF1_NUM)  { vif1.nloop = v & 0xFF; log('  VIF1_NUM (NLOOP) = ' + vif1.nloop); return; }
     if (off === HW.VIF1_BASE) { vif1.base = v >>> 0; vif1.ofst = 0; log('  VIF1_BASE = ' + hx(v)); return; }
     if (off === HW.VIF1_OFST) { vif1.ofst = v >>> 0; log('  VIF1_OFST = ' + hx(v)); return; }
@@ -456,7 +463,7 @@ function createKernel(cpu, log) {
 
   return {
     handler, HW, DMAC, schedule,
-    version: 'v8',
+    version: 'v9',
     reset() {
       Object.assign(k, {
         sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
@@ -491,4 +498,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-          }
+  }
