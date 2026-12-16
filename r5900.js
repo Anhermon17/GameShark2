@@ -22,6 +22,8 @@ class R5900 {
     this.hi = 0; this.lo = 0;
     this.hi1 = 0; this.lo1 = 0;
     this.sa = 0;
+    this.lastPc = 0;
+    this.lastIns = 0;
     this.cop0 = new Uint32Array(32);
     this.cop0[12] = 0x70030C00;
     this.syscall = null;
@@ -37,6 +39,8 @@ class R5900 {
     this.hi = 0; this.lo = 0;
     this.hi1 = 0; this.lo1 = 0;
     this.sa = 0;
+    this.lastPc = 0;
+    this.lastIns = 0;
     this.pc = entry >>> 0;
     this.npc = (entry + 4) >>> 0;
     this.halted = false;
@@ -105,10 +109,18 @@ class R5900 {
 
   step() {
     const pc = this.pc;
-    if ((pc & 0x1FFFFFFF) < 0x80000 && (pc & 0x1FFFFFFF) >= 0x00000) {
-      throw new Error('Salto inválido a 0x' + hex(pc) + ' (ra=0x' + hex(this.get(31)) + ', sp=0x' + hex(this.get(29)) + ')');
+    const physPc = pc & 0x1FFFFFFF;
+    if (physPc < 0x100) {
+      throw new Error(
+        'Salto inválido a 0x' + hex(pc) +
+        ' desde 0x' + hex(this.lastPc || 0) +
+        ' (ins=0x' + hex(this.lastIns || 0) +
+        ', ra=0x' + hex(this.get(31)) + ')'
+      );
     }
     const ins = this.read32(pc);
+    this.lastPc = pc;
+    this.lastIns = ins;
     this.pc = this.npc;
     this.npc = (this.npc + 4) >>> 0;
     this.steps++;
@@ -161,14 +173,14 @@ class R5900 {
       case 0x2A: this.swl(a + simm, b); break;
       case 0x2B: this.write32(a + simm, b); break;
       case 0x2E: this.swr(a + simm, b); break;
-      case 0x2F: break; // CACHE en R5900 (no-op seguro en emulación base)
-      case 0x30: this.set(rt, this.read32(a + simm) | 0); break; // LL
-      case 0x31: this.fpi[rt] = this.read32(a + simm); break; // LWC1
-      case 0x33: break; // PREF
-      case 0x37: if (rt) { this.gpr[rt * 4] = this.read32(a + simm); this.gpr[rt * 4 + 1] = this.read32(a + simm + 4); } break; // LD
-      case 0x38: this.write32(a + simm, b); break; // SC
-      case 0x39: this.write32(a + simm, this.fpi[rt]); break; // SWC1
-      case 0x3F: this.write32(a + simm, this.gpr[rt * 4]); this.write32(a + simm + 4, this.gpr[rt * 4 + 1]); break; // SD
+      case 0x2F: break;
+      case 0x30: this.set(rt, this.read32(a + simm) | 0); break;
+      case 0x31: this.fpi[rt] = this.read32(a + simm); break;
+      case 0x33: break;
+      case 0x37: if (rt) { this.gpr[rt * 4] = this.read32(a + simm); this.gpr[rt * 4 + 1] = this.read32(a + simm + 4); } break;
+      case 0x38: this.write32(a + simm, b); break;
+      case 0x39: this.write32(a + simm, this.fpi[rt]); break;
+      case 0x3F: this.write32(a + simm, this.gpr[rt * 4]); this.write32(a + simm + 4, this.gpr[rt * 4 + 1]); break;
       default: this.unimplemented(ins, pc);
     }
   }
@@ -195,8 +207,8 @@ class R5900 {
       case 0x11: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; break;
       case 0x12: this.set(31, pc + 8); if (a < 0) this.npc = tgt; else this.annul(); break;
       case 0x13: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; else this.annul(); break;
-      case 0x18: this.sa = a & 15; break; // MTSAB
-      case 0x19: this.sa = a & 15; break; // MTSAH
+      case 0x18: this.sa = a & 15; break;
+      case 0x19: this.sa = a & 15; break;
       default: break;
     }
   }
@@ -216,8 +228,8 @@ class R5900 {
       case 0x0C:
         if (!this.syscall) throw new Error('SYSCALL sin manejador en PC 0x' + hex(pc));
         this.syscall(this); break;
-      case 0x0D: break; // BREAK
-      case 0x0F: break; // SYNC
+      case 0x0D: break;
+      case 0x0F: break;
       case 0x10: this.set(rd, this.hi); break;
       case 0x11: this.hi = a; break;
       case 0x12: this.set(rd, this.lo); break;
@@ -279,7 +291,7 @@ class R5900 {
       case 0x04: if (rd !== 0) this.cop0[rd] = this.get(rt) >>> 0; break;
       case 0x10: {
         const fn = ins & 0x3F;
-        if (fn === 0x18 || fn === 0x01 || fn === 0x02) { // ERET / TLBR / TLBWI
+        if (fn === 0x18 || fn === 0x01 || fn === 0x02) {
           if (fn === 0x18) this.npc = (this.cop0[14] || this.pc) >>> 0;
         }
         break;
