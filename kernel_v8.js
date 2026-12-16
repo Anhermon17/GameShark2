@@ -1,4 +1,5 @@
-// Kernel HLE del EE con DMAC, VIF1 (NLOOP + 16-bit UNPACK), scheduler y hardware simulado.
+// Kernel HLE v8 — NLOOP + 16-bit UNPACK + fix GIF 0x3000-0x3100.
+// IMPORTANTE: se llama kernel_v8.js para forzar cache-bypass en el navegador.
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -19,8 +20,8 @@ const SYSCALL_NAMES = {
 const HW = {
   T0_COUNT: 0x00000, T1_COUNT: 0x00800, T2_COUNT: 0x01000, T3_COUNT: 0x01800,
   INTC_STAT: 0x0F000, INTC_MASK: 0x0F010,
-  VIF0_STAT: 0x03800, VIF0_NUM: 0x03850, VIF0_BASE: 0x038A0, VIF0_OFST: 0x038B0,
-  VIF1_STAT: 0x03C00, VIF1_NUM: 0x03C50, VIF1_BASE: 0x03CA0, VIF1_OFST: 0x03CB0,
+  VIF0_STAT: 0x03800, VIF0_NUM: 0x03850, VIF0_BASE: 0x03890, VIF0_OFST: 0x038A0,
+  VIF1_STAT: 0x03C00, VIF1_NUM: 0x03C50, VIF1_BASE: 0x03C90, VIF1_OFST: 0x03CA0,
   GIF_STAT: 0x03000,
   GS_PMODE: 0x12000, GS_BGCOLOR: 0x120E0, GS_CSR: 0x12040, GS_IMR: 0x12100,
   GS_DISPFB1: 0x12070, GS_DISPLAY1: 0x12080,
@@ -37,6 +38,8 @@ const CHCR = { DIR_FROMMEM: 1, MOD_NORMAL: 0, MOD_CHAIN: 1, MOD_ILEAVE: 2, STR: 
 const TAG_ID = { REFE: 0, CNTS: 0, CNT: 1, NEXT: 2, REF: 3, REFS: 4, CALL: 5, RET: 6, END: 7 };
 
 function createKernel(cpu, log) {
+  log('[kernel_v8.js CARGADO — NLOOP + 16-bit + fix GIF 0x3000-0x3100]');
+
   const k = {
     sp: 0, heapEnd: 0, imr: 0n, nextId: 1, semas: new Map(), threads: new Map(),
     mainThreadId: 1, currentThread: 1,
@@ -59,7 +62,6 @@ function createKernel(cpu, log) {
   const word = (a) => cpu.dv.getInt32(cpu.phys(a, 4), true);
   const uword = (a) => cpu.dv.getUint32(cpu.phys(a, 4), true);
 
-  // --- VIF1 estado ---
   const vif1 = {
     base: 0, ofst: 0, itop: 0, mode: 0, mask: 0, row: 0, col: 0, cycl: 0,
     nloop: 0,
@@ -67,7 +69,6 @@ function createKernel(cpu, log) {
     pendingValueCommand: null,
   };
 
-  // --- VIF1: ejecuta un comando NO-UNPACK ---
   function vif1ExecCommand(cmd) {
     const baseCmd = cmd & 0x7F;
     switch (baseCmd) {
@@ -108,7 +109,6 @@ function createKernel(cpu, log) {
     }
   }
 
-  // --- VIF1: inicia un UNPACK ---
   function vif1StartUnpack(cmd) {
     const usn = cmd & 3;
     const vn = (cmd >>> 2) & 3;
@@ -129,7 +129,6 @@ function createKernel(cpu, log) {
         ' bytes (' + totalWords + ' words)');
   }
 
-  // --- VIF1: ejecuta el UNPACK pendiente ---
   function vif1ExecUnpack() {
     const pu = vif1.pendingUnpack;
     if (!pu) return;
@@ -166,7 +165,6 @@ function createKernel(cpu, log) {
     vif1.pendingUnpack = null;
   }
 
-  // --- VIF1: recibe una palabra del DMAC ---
   function vif1ReceiveWord(w) {
     if (vif1.pendingValueCommand !== null) {
       if (vif1.pendingValueCommand === 0x17) {
@@ -179,7 +177,6 @@ function createKernel(cpu, log) {
       vif1.pendingValueCommand = null;
       return;
     }
-
     if (vif1.pendingUnpack) {
       vif1.pendingUnpack.buf.push(
         w & 0xFF, (w >>> 8) & 0xFF, (w >>> 16) & 0xFF, (w >>> 24) & 0xFF
@@ -188,7 +185,6 @@ function createKernel(cpu, log) {
       if (vif1.pendingUnpack.remaining <= 0) vif1ExecUnpack();
       return;
     }
-
     const baseCmd = w & 0x7F;
     if (baseCmd >= 0x60) {
       vif1StartUnpack(w);
@@ -199,7 +195,6 @@ function createKernel(cpu, log) {
     }
   }
 
-  // --- DMAC ---
   function dmacSendToPeripheral(ch, w0, w1, w2, w3) {
     if (ch === 2) {
       log('  GIF word 0x' + (w0>>>0).toString(16).padStart(8,'0'));
@@ -238,7 +233,6 @@ function createKernel(cpu, log) {
       log('  DMAC ch' + ch + ': normal completada, QWC=' + qwc);
       return true;
     }
-    // Chain mode
     const tagAddr = (c.tadr !== 0 ? c.tadr : c.madr) >>> 0;
     const tagLo = cpu.dv.getUint32(tagAddr, true);
     const tagHi = cpu.dv.getUint32(tagAddr + 4, true);
@@ -284,8 +278,6 @@ function createKernel(cpu, log) {
 
   function onHwWrite(off, v) {
     off &= (HW_SIZE - 1);
-
-    // DMAC channels
     for (let ch = 0; ch < 10; ch++) {
       const base = DMAC.CH_BASES[ch];
       if (off >= base && off < base + 0x60) {
@@ -310,7 +302,7 @@ function createKernel(cpu, log) {
     if (off === DMAC.CTRL) { k.dmacCtrl = v >>> 0; return; }
     if (off === DMAC.STAT) { k.dmacStat &= ~v; return; }
 
-    // VIF1 registros MMIO
+    // VIF1 registros MMIO (direcciones corregidas: BASE=0x3C90, OFST=0x3CA0, NUM=0x3C50)
     if (off === HW.VIF1_NUM)  { vif1.nloop = v & 0xFF; log('  VIF1_NUM (NLOOP) = ' + vif1.nloop); return; }
     if (off === HW.VIF1_BASE) { vif1.base = v >>> 0; vif1.ofst = 0; log('  VIF1_BASE = ' + hx(v)); return; }
     if (off === HW.VIF1_OFST) { vif1.ofst = v >>> 0; log('  VIF1_OFST = ' + hx(v)); return; }
@@ -331,29 +323,22 @@ function createKernel(cpu, log) {
     else if (off === HW.SIF_CTRL) k.sifCtrl = v;
   }
 
-  // Intercepta escrituras a hardware.
-  // IMPORTANTE: el rango GIF es 0x3000..0x30FF (solo 256 bytes).
-  // 0x3800..0x38FF es VIF0 y 0x3C00..0x3CFF es VIF1 — NO son GIF.
   const origWrite32 = cpu.write32.bind(cpu);
   cpu.write32 = function (addr, v) {
     const r = this.region(addr);
     if (r.kind === 'hw') {
       if (r.off >= 0x3000 && r.off < 0x3100) {
-        // Solo GIF
         if (typeof GS !== 'undefined' && GS.writeGif) GS.writeGif(r.off - 0x3000, v);
       } else if (r.off >= 0x12000 && r.off < 0x14000) {
-        // GS privilegiado
         if (typeof GS !== 'undefined' && GS.writePriv) GS.writePriv(r.off - 0x12000, v);
         onHwWrite(r.off, v);
       } else {
-        // Todo lo demás (DMAC, VIF0, VIF1, INTC, SIF, GS CSR, ...)
         onHwWrite(r.off, v);
       }
     }
     return origWrite32(addr, v);
   };
 
-  // Scheduler cooperativo
   function saveCurrent() {
     if (!SCHED.current) return;
     const t = k.threads.get(SCHED.current);
@@ -471,6 +456,7 @@ function createKernel(cpu, log) {
 
   return {
     handler, HW, DMAC, schedule,
+    version: 'v8',
     reset() {
       Object.assign(k, {
         sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
@@ -505,4 +491,4 @@ function createKernel(cpu, log) {
       }
     },
   };
-                        }
+          }
