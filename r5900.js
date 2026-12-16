@@ -291,8 +291,11 @@ class R5900 {
       case 0x04: if (rd !== 0) this.cop0[rd] = this.get(rt) >>> 0; break;
       case 0x10: {
         const fn = ins & 0x3F;
-        if (fn === 0x18 || fn === 0x01 || fn === 0x02) {
-          if (fn === 0x18) this.npc = (this.cop0[14] || this.pc) >>> 0;
+        if (fn === 0x18) { // ERET
+          const epc = (this.cop0[14] >>> 0);
+          if (epc !== 0 && (epc & 0x1FFFFFFF) >= 0x40) {
+            this.npc = epc;
+          }
         }
         break;
       }
