@@ -1,4 +1,4 @@
-// Kernel HLE v12.1 — scheduler bloqueante + semas reales + GsPutIMR + SifSetDma
+// Kernel HLE v12.2 — scheduler bloqueante + semas reales + GsPutIMR + SifSetDma + SetGsCrt
 const SYSCALL_NAMES = {
   0x01: 'ResetEE', 0x02: 'SetGsCrt', 0x04: 'Exit', 0x06: 'LoadExecPS2', 0x07: 'ExecPS2',
   0x10: 'AddIntcHandler', 0x11: 'RemoveIntcHandler', 0x12: 'AddDmacHandler', 0x13: 'RemoveDmacHandler',
@@ -36,11 +36,10 @@ const DMAC = {
 const CHCR = { DIR_FROMMEM: 1, MOD_NORMAL: 0, MOD_CHAIN: 1, MOD_ILEAVE: 2, STR: 1 << 8 };
 const TAG_ID = { REFE: 0, CNTS: 0, CNT: 1, NEXT: 2, REF: 3, REFS: 4, CALL: 5, RET: 6, END: 7 };
 
-// [A] Estado de hilos del scheduler bloqueante
 const TH = { RUN: 0, READY: 1, WAIT: 2, SLEEP: 3, SUSP: 4, ZOMBIE: 5 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v12.1 — scheduler bloqueante + semas reales + GsPutIMR + SifSetDma]');
+  log('[kernel_v12.2 — scheduler bloqueante + semas reales + GsPutIMR + SifSetDma + SetGsCrt]');
 
   const k = {
     sp: 0, heapEnd: 0, imr: 0n, nextId: 1, semas: new Map(), threads: new Map(),
@@ -59,12 +58,11 @@ function createKernel(cpu, log) {
     sifDma: new Map(),
   };
 
-  // [A] Scheduler bloqueante
   const SCHED = {
     slice: 5000,
     ready: [],
-    sleeping: new Map(),   // id -> { wakeAt }
-    waiting: new Map(),    // id -> { semaId }
+    sleeping: new Map(),
+    waiting: new Map(),
     current: null,
   };
 
@@ -74,7 +72,6 @@ function createKernel(cpu, log) {
   const word = (a) => cpu.dv.getInt32(cpu.phys(a, 4), true);
   const uword = (a) => cpu.dv.getUint32(cpu.phys(a, 4), true);
 
-  // === Scheduler helpers ===
   function saveCurrent() {
     if (!SCHED.current) return;
     const t = k.threads.get(SCHED.current);
@@ -159,7 +156,6 @@ function createKernel(cpu, log) {
     }
   }
 
-  // VIFcodes reales: CMD 31-24, NUM 23-16, IMM 15-0.
   const vif = {};
   const vifReset = () => Object.assign(vif, { left: 0, sink: null, cl: 1, wl: 1, base: 0, ofst: 0, tops: 0, dbf: 0 });
   vifReset();
@@ -322,11 +318,15 @@ function createKernel(cpu, log) {
     if (ch >= 0) origWrite32(addr, k.dmacCh[ch].chcr);
   };
 
-  // === Handlers de syscalls ===
   const H = {
     0x01: () => {},
-    0x02: () => { k.vsync = 0; },
+    0x02: () => {
+      const interlace = arg(0), mode = arg(1), ffmd = arg(2);
+      log(`  SetGsCrt: interlace=${interlace} mode=${mode} ffmd=${ffmd}`);
+      k.vsync = 0;
+    },
     0x04: () => { cpu.halted = true; },
+    0x05: () => ret(0),
     0x06: () => { throw new Error('LoadExecPS2: no implementado'); },
     0x07: () => {
       const entry = arg(0) >>> 0, gp = arg(1), argc = arg(2), argv = arg(3);
@@ -344,7 +344,6 @@ function createKernel(cpu, log) {
     0x18: () => ret(0),
     0x19: () => ret(0),
 
-    // --- Threads ---
     0x20: () => {
       const p = arg(0), id = k.nextId++;
       const t = {
@@ -374,7 +373,6 @@ function createKernel(cpu, log) {
       const cur = SCHED.current;
       const t = k.threads.get(cur);
       if (t) t.status = TH.ZOMBIE;
-      // Despertar joiners
       for (const [id, th] of k.threads) {
         if (th.status === TH.WAIT && th.joinTarget === cur) {
           th.joinTarget = null;
@@ -423,7 +421,7 @@ function createKernel(cpu, log) {
       ret(id);
     },
     0x31: () => H[0x30](),
-    0x32: () => {  // SleepThread — BLOQUEA hasta VSync
+    0x32: () => {
       const cur = SCHED.current;
       if (!cur) return ret(0);
       const t = k.threads.get(cur);
@@ -433,33 +431,33 @@ function createKernel(cpu, log) {
       SCHED.current = null;
       schedule();
     },
-    0x33: () => {  // WakeupThread
+    0x33: () => {
       const id = arg(0), t = k.threads.get(id);
       if (!t) return ret(-1);
       SCHED.sleeping.delete(id);
       makeReady(id);
       ret(id);
     },
-    0x35: () => {  // CancelWakeupThread
+    0x35: () => {
       const id = arg(0);
       SCHED.sleeping.delete(id);
       const t = k.threads.get(id);
       ret(t ? id : -1);
     },
-    0x37: () => {  // SuspendThread
+    0x37: () => {
       const id = arg(0), t = k.threads.get(id);
       if (!t) return ret(-1);
       t.status = TH.SUSP;
       SCHED.ready = SCHED.ready.filter((x) => x !== id);
       ret(id);
     },
-    0x39: () => {  // ResumeThread
+    0x39: () => {
       const id = arg(0), t = k.threads.get(id);
       if (!t) return ret(-1);
       makeReady(id);
       ret(id);
     },
-    0x3B: () => {  // JoinThread — bloquea hasta que el target muera
+    0x3B: () => {
       const id = arg(0), t = k.threads.get(id);
       if (!t) return ret(-1);
       if (t.status === TH.ZOMBIE) { k.threads.delete(id); ret(id); return; }
@@ -493,7 +491,6 @@ function createKernel(cpu, log) {
     },
     0x3E: () => ret(k.heapEnd),
 
-    // --- Semáforos ---
     0x40: () => {
       const p = arg(0), id = k.nextId++;
       const init = word(p + 0), max = word(p + 4);
@@ -501,14 +498,14 @@ function createKernel(cpu, log) {
       ret(id);
     },
     0x41: () => { k.semas.delete(arg(0)); ret(arg(0)); },
-    0x42: () => {  // SignalSema
+    0x42: () => {
       const id = arg(0), s = k.semas.get(id);
       if (!s) return ret(-1);
       if (wakeBySema(id)) return ret(id);
       if (s.count < s.max) { s.count++; ret(id); } else ret(-1);
     },
     0x43: () => H[0x42](),
-    0x44: () => {  // WaitSema — bloquea si count==0
+    0x44: () => {
       const id = arg(0), s = k.semas.get(id);
       if (!s) return ret(-1);
       if (s.count > 0) { s.count--; ret(id); return; }
@@ -541,14 +538,16 @@ function createKernel(cpu, log) {
       wakeByVSync();
     },
     0x74: () => {},
+    0x75: () => ret(0),
     0x76: () => ret(0),
-    0x77: () => {  // SifSetDma(addr, count) → id
+    0x77: () => {
       const addr = arg(0), count = arg(1);
       const id = k.nextId++;
       k.sifDma.set(id, { addr, count, done: true });
       ret(id);
     },
     0x78: () => ret(0),
+    0x79: () => ret(0),
     0x7B: () => { cpu.halted = true; log('  ExecOSD: terminando'); },
     0x7E: () => ret(0),
     0x7F: () => ret(RAM_SIZE),
@@ -568,7 +567,7 @@ function createKernel(cpu, log) {
 
   return {
     handler, HW, DMAC, schedule,
-    version: 'v12.1',
+    version: 'v12.2',
     reset() {
       Object.assign(k, {
         sp: 0, heapEnd: 0, imr: 0n, nextId: 1, mainThreadId: 1, currentThread: 1,
