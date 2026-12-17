@@ -125,10 +125,21 @@
     }
   };
 
+  // ── Trampas: TGE, TGEU, TLT, TLTU, TEQ, TNE (solo detienen si se cumple) ──
+  const trap = (c, k, rs, y, pc, code) => {
+    const x = BigInt.asIntN(64, c.get64(rs));
+    const ux = BigInt.asUintN(64, x), uy = BigInt.asUintN(64, y);
+    const hit = [x >= y, ux >= uy, x < y, ux < uy, x === y, false, x !== y][k];
+    if (!hit) return;
+    c.pc = pc >>> 0;
+    throw new Error('Trampa activada en PC 0x' + hex(pc) + (code === 7 ? ' (división por cero)' : ' (código ' + code + ')'));
+  };
+
   // ── 6. MTSAB / MTSAH (SA se guarda en bytes) ──
   const regimm = P.regimm;
   P.regimm = function (ins, pc, rt, a, tgt) {
-    if (rt === 0x18) this.sa = (a ^ ins) & 15;
+    if (rt >= 0x08 && rt <= 0x0E && rt !== 0x0D) trap(this, rt - 8, (ins >>> 21) & 31, BigInt((ins << 16) >> 16), pc, 0);
+    else if (rt === 0x18) this.sa = (a ^ ins) & 15;
     else if (rt === 0x19) this.sa = ((a ^ ins) & 7) << 1;
     else regimm.call(this, ins, pc, rt, a, tgt);
   };
@@ -137,6 +148,10 @@
   const fail = P.unimplemented;
   P.unimplemented = function (ins, pc) {
     const op = ins >>> 26, rs = (ins >>> 21) & 31, rt = (ins >>> 16) & 31;
+    const fn = ins & 63;
+    if (op === 0 && fn >= 0x30 && fn <= 0x36 && fn !== 0x35) {
+      return trap(this, fn - 0x30, rs, BigInt.asIntN(64, this.get64(rt)), pc, (ins >>> 6) & 0x3FF);
+    }
     if (op === 0 && (ins & 63) === 0x28) return this.set((ins >>> 11) & 31, this.sa);
     if (op === 0 && (ins & 63) === 0x29) { this.sa = this.get(rs) & 15; return; }
     if ((op === 0x36 || op === 0x3E) && typeof VU0 !== 'undefined') {
