@@ -162,6 +162,16 @@
     show();
   }
 
+  // Setup mínimo común a todos los tests
+  function setupTest() {
+    cpu.reset(0x00100000);
+    kernel.reset();
+    GS.resetState();
+    GS.framebuffer.fill(0xFF000000);
+    $('out').textContent = '';
+    $('diag').textContent = '';
+  }
+
   // === Handlers de archivos ===
   $('elf').addEventListener('change', async (e) => {
     const f = e.target.files[0];
@@ -244,57 +254,163 @@
 
   $('cleardiag').addEventListener('click', () => { diagEl.textContent = ''; });
 
-  // === Tests existentes ===
-  // NOTA: si tenés los tests viejos (testtex, testvif, testlqisqi, testc1int,
-  // testc1branch, testc2xgkick) en otra parte, pegalos acá debajo.
-  // Si los perdiste, avisame y te los reescribo.
+  // === TEST 1: Textura ===
+  $('testtex').addEventListener('click', () => guard(() => {
+    log('=== TEST TEXTURA: triángulo con textura 8x8 ===');
+    setupTest();
+    GS.verbose = true;
 
-  // === Test nuevo: threads ===
-  $('testthreads').addEventListener('click', () => guard(() => {
-    log('=== TEST THREADS: 2 hilos con SleepThread + WakeupThread ===');
-    cpu.reset(0x00100000);
-    kernel.reset();
-    // Hilo main (id=1) creado por InitMainThread
-    const st = kernel.state();
-    st.nextId = 2;
+    GS.tex0 = { tbp: 0, tbw: 1, psm: 0, tw: 3, th: 3 };
+    GS.texPSM = 0;
+    GS.texW = 8; GS.texH = 8;
+    GS.texReady = true;
 
-    // Hilo A: duerme, luego escribe 0x1111 en 0x00100100
-    st.threads.set(2, {
-      id: 2, func: 0, stack: 0x00200000, size: 0x1000, gp: 0,
-      prio: 5, status: 1, ctx: null, joinTarget: null,
-    });
+    // Mitad izquierda roja, mitad derecha blanca
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const color = x < 4 ? 0xFF0000FF : 0xFFFFFFFF;
+        GS.vram[(0 * 64 + y * 1 * 64 + x) & 0xFFFFF] = color;
+      }
+    }
 
-    // Programar un mini-programa en RAM: instrucciones MIPS
-    // SW 0x1111, 0x100($0)  →  0x3C021111? Mejor: LUI t0, 0x1111; SW t0, 0x100(zero)
-    const dv = cpu.dv;
-    // Hilo A: LUI t0,0x1111; SW t0,0x100(0); SYSCALL ExitThread
-    let pc = 0x00100000;
-    dv.setUint32(pc, 0x3C081111, true); pc += 4;  // lui t0, 0x1111
-    dv.setUint32(pc, 0xAC080100, true); pc += 4;  // sw t0, 0x100(0)
-    dv.setUint32(pc, 0x24040001, true); pc += 4;  // li a0, 1
-    dv.setUint32(pc, 0x0000000C, true); pc += 4;  // syscall
+    GS.primType = 3; // triangle
+    GS.iip = 0;
+    GS.tme = 1;
+    GS.curColor = [255, 255, 255];
+    GS.queue.length = 0;
 
-    log('  Test threads configurado. (Los tests de threads requieren microcódigo completo)');
-    show();
+    GS.pushVertex(100 << 4, 100 << 4); GS.curUV = [0, 0];
+    GS.pushVertex(300 << 4, 100 << 4); GS.curUV = [8, 0];
+    GS.pushVertex(200 << 4, 300 << 4); GS.curUV = [4, 8];
+
+    GS.present();
+    log('  Triángulo texturizado enviado. Revisá el canvas.');
   }));
 
-  // === Test nuevo: semáforo ===
-  $('testsema').addEventListener('click', () => guard(() => {
-    log('=== TEST SEMA: CreateSema/Signal/Wait/Poll ===');
+  // === TEST 2: VIF → VU1 → GS ===
+  $('testvif').addEventListener('click', () => guard(() => {
+    log('=== TEST VIF→VU1→GS ===');
+    setupTest();
+
+    // Tag PACKED: NLOOP=1, EOP=1, PRIM=0x03, NREG=1, REGS=[0x0E] (A+D)
+    const tagLo = 1n | (1n << 15n) | (0x03n << 47n) | (1n << 60n);
+    const tagHi = 0x0En;
+    const dv = new DataView(VU1.mem.buffer);
+    dv.setUint32(0, Number(tagLo & 0xFFFFFFFFn), true);
+    dv.setUint32(4, Number((tagLo >> 32n) & 0xFFFFFFFFn), true);
+    dv.setUint32(8, Number(tagHi & 0xFFFFFFFFn), true);
+    dv.setUint32(12, Number((tagHi >> 32n) & 0xFFFFFFFFn), true);
+
+    VU1.vi[1] = 0;
+    const xgkick = (0x40 << 25) | (1 << 11) | 0x6FC;
+    VU1.loadMicro([[xgkick, 0x40000000]]);
+    VU1.run(0, 10);
+    log('  XGKICK ejecutado. GS.gifDone=' + GS.gifDone);
+  }));
+
+  // === TEST 3: LQI/SQI ===
+  $('testlqisqi').addEventListener('click', () => guard(() => {
+    log('=== TEST LQI/SQI ===');
+    setupTest();
+    VU1.memWrite(0, floatToBits(1.0), 4);
+    VU1.memWrite(4, floatToBits(2.0), 4);
+    VU1.memWrite(8, floatToBits(3.0), 4);
+    VU1.memWrite(12, floatToBits(4.0), 4);
+
+    // LQI: op=0x40, dest=0xF, ft=1, is=2, x=0x37C
+    const lqi = (0x40 << 25) | (0xF << 21) | (1 << 16) | (2 << 11) | 0x37C;
+    VU1.vi[2] = 0;
+    VU1.loadMicro([[lqi, 0x40000000]]);
+    VU1.run(0, 10);
+
+    log('  VF[1] = ' + JSON.stringify(VU1.readVF(1)));
+    log('  VI[2] después de LQI = ' + VU1.vi[2] + ' (esperado: 1)');
+  }));
+
+  // === TEST 4: C1 integers ===
+  $('testc1int').addEventListener('click', () => guard(() => {
+    log('=== TEST C1: integer ops ===');
+    setupTest();
+    VU1.vi[1] = 10; VU1.vi[2] = 3;
+    // IADD: op=0x40, id=3, f=0x30
+    const iadd = (0x40 << 25) | (3 << 21) | (1 << 11) | (2 << 16) | 0x30;
+    // ISUB: op=0x40, id=4, f=0x31
+    const isub = (0x40 << 25) | (4 << 21) | (1 << 11) | (2 << 16) | 0x31;
+    VU1.loadMicro([[iadd, 0], [isub, 0x40000000]]);
+    VU1.run(0, 10);
+    log('  VI[3] (IADD 10+3) = ' + VU1.vi[3] + ' (esperado 13)');
+    log('  VI[4] (ISUB 10-3) = ' + VU1.vi[4] + ' (esperado 7)');
+  }));
+
+  // === TEST 5: C1 branch ===
+  $('testc1branch').addEventListener('click', () => guard(() => {
+    log('=== TEST C1: branch ===');
+    setupTest();
+    const b = (0x20 << 25) | 1;   // B +1 (salta 1 instrucción)
+    const iadd = (0x40 << 25) | (5 << 21) | (1 << 11) | (2 << 16) | 0x30;
+    VU1.vi[1] = 100; VU1.vi[2] = 1;
+    VU1.loadMicro([
+      [b, 0],
+      [iadd, 0],        // delay slot — se ejecuta
+      [iadd, 0],        // debería saltarse
+      [iadd, 0x40000000],
+    ]);
+    VU1.run(0, 10);
+    log('  VI[5] después de B = ' + VU1.vi[5] + ' (esperado 101)');
+  }));
+
+  // === TEST 6: C2 XGKICK ===
+  $('testc2xgkick').addEventListener('click', () => guard(() => {
+    log('=== TEST C2: XGKICK ===');
+    setupTest();
+    const dv = new DataView(VU1.mem.buffer);
+    const tagLo = 1n | (1n << 15n) | (0x06n << 47n) | (2n << 60n); // PRIM=6 sprite, NREG=2
+    const tagHi = 0x10n; // regs: 0=PRIM, 1=RGBAQ
+    dv.setUint32(0, Number(tagLo & 0xFFFFFFFFn), true);
+    dv.setUint32(4, Number((tagLo >> 32n) & 0xFFFFFFFFn), true);
+    dv.setUint32(8, Number(tagHi & 0xFFFFFFFFn), true);
+    dv.setUint32(12, Number((tagHi >> 32n) & 0xFFFFFFFFn), true);
+
+    // PRIM data
+    dv.setUint32(16, 0x06, true);
+    dv.setUint32(20, 0, true); dv.setUint32(24, 0, true); dv.setUint32(28, 0, true);
+    // RGBAQ data: R=255, G=0, B=0, A=128
+    dv.setUint32(32, 0x80FF0000 | 0xFF, true);
+    dv.setUint32(36, 0, true); dv.setUint32(40, 0, true); dv.setUint32(44, 0, true);
+
+    VU1.vi[1] = 0;
+    const xgkick = (0x40 << 25) | (1 << 11) | 0x6FC;
+    VU1.loadMicro([[xgkick, 0x40000000]]);
+    VU1.run(0, 10);
+    log('  XGKICK ejecutado. GS.gifDone=' + GS.gifDone);
+  }));
+
+  // === TEST 7: Threads (placeholder) ===
+  $('testthreads').addEventListener('click', () => guard(() => {
+    log('=== TEST THREADS ===');
+    setupTest();
     const st = kernel.state();
-    // CreateSema(init=0, max=1) → id
-    st.nextId = 100;
+    log('  Threads actuales: ' + st.threads.size);
+    log('  (Test funcional requiere ELF con syscalls CreateThread/StartThread)');
+  }));
+
+  // === TEST 8: Semáforo ===
+  $('testsema').addEventListener('click', () => guard(() => {
+    log('=== TEST SEMA ===');
+    setupTest();
+    const st = kernel.state();
     const id = 100;
     st.semas.set(id, { count: 0, max: 1 });
-    // PollSema debe devolver -1 (count=0)
-    log('  sema[100] count=' + st.semas.get(id).count);
+    log('  Sema[100] creado, count=0');
     st.semas.get(id).count++;
-    log('  sema[100] count=' + st.semas.get(id).count + ' (simulando SignalSema)');
-    st.semas.get(id).count--;
-    log('  sema[100] count=' + st.semas.get(id).count + ' (simulando WaitSema)');
-    show();
+    log('  Después de Signal: count=' + st.semas.get(id).count);
+    if (st.semas.get(id).count > 0) {
+      st.semas.get(id).count--;
+      log('  Después de Wait: count=' + st.semas.get(id).count);
+    }
   }));
 
+  // Mostrar estado inicial
   show();
 </script>
 </body>
