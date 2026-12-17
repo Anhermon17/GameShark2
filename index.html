@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 12.1: scheduler bloqueante + CLUT</title>
+<title>Emulador de PS2 — Hito 12.2: ELF sintético + GS mejorado</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -32,7 +32,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 12.1: scheduler bloqueante + semáforos reales + CLUT PSM4/PSM8 + scissor + alpha test + XYOFFSET fixed point.</p>
+  <p>Hito 12.2: ELF sintético + GS mejorado (VRAM 4MB, transferencias, blending, TEX1, CLUT).</p>
 
   <div class="row">
     <button class="btn primary" id="testtex" type="button">Textura</button>
@@ -43,6 +43,7 @@
     <button class="btn" id="testc2xgkick" type="button">C2 XGKICK</button>
     <button class="btn" id="testthreads" type="button">Threads</button>
     <button class="btn" id="testsema" type="button">Semáforo</button>
+    <button class="btn primary" id="testelf" type="button">ELF sintético</button>
     <label class="btn">ELF<input id="elf" type="file" hidden></label>
     <label class="btn">BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
@@ -102,7 +103,6 @@
   GS.init($('canvas'), log);
   let reload = null;
 
-  // Hook de PAD en 0x1F801040
   const origRead32 = cpu.read32.bind(cpu);
   cpu.read32 = function (addr) {
     if ((addr & 0x1FFFFFFF) === 0x1F801040) return pad.getPadButtonsMask() & 0xFFFF;
@@ -121,14 +121,13 @@
 
   const verSpan = document.getElementById('ver-kernel');
   const verBadge = $('ver-badge');
-  if (kernel.version === 'v12.1') {
-    verSpan.textContent = 'v12.1 ✓'; verBadge.style.background = '#22c55e';
+  if (kernel.version === 'v12.2') {
+    verSpan.textContent = 'v12.2 ✓'; verBadge.style.background = '#22c55e';
   } else {
     verSpan.textContent = kernel.version || 'OLD';
     verBadge.style.background = '#ef4444';
   }
 
-  // Present throttled vía VSync del kernel
   const kstate = kernel.state();
   kstate.onVSync = () => {
     if (GS.frameReady) { GS.present(); GS.frameReady = false; }
@@ -162,13 +161,10 @@
     show();
   }
 
-  // Setup mínimo común a todos los tests.
-  // Escribe BEQ $0,$0,-1 en 0x100000 → loop infinito (branch a sí mismo).
-  // Así "Ejecutar" no explota si se pulsa después de un test.
   function setupTest() {
     cpu.reset(0x00100000);
-    cpu.dv.setUint32(0x00100000, 0x1000FFFF, true); // beq $0, $0, -1
-    cpu.dv.setUint32(0x00100004, 0x00000000, true); // nop (delay slot)
+    cpu.dv.setUint32(0x00100000, 0x1000FFFF, true);
+    cpu.dv.setUint32(0x00100004, 0x00000000, true);
     kernel.reset();
     GS.resetState();
     GS.framebuffer.fill(0xFF000000);
@@ -178,7 +174,6 @@
 
   let programLoaded = false;
 
-  // === Handlers de archivos ===
   $('elf').addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f) return;
@@ -216,7 +211,6 @@
     }
   });
 
-  // === Run loop con yield al browser ===
   let running = false;
   function runFrame() {
     if (!running) return;
@@ -241,7 +235,6 @@
       $('run').textContent = 'Ejecutar';
       return;
     }
-    // Protección: si no hay programa cargado ni loop, avisar y no ejecutar
     if (!programLoaded) {
       const ins = cpu.read32(cpu.pc);
       if (ins === 0 && cpu.pc === 0) {
@@ -271,7 +264,6 @@
 
   $('cleardiag').addEventListener('click', () => { diagEl.textContent = ''; });
 
-  // === TEST 1: Textura ===
   $('testtex').addEventListener('click', () => guard(() => {
     log('=== TEST TEXTURA: triángulo con textura 8x8 ===');
     setupTest();
@@ -282,7 +274,6 @@
     GS.texW = 8; GS.texH = 8;
     GS.texReady = true;
 
-    // Mitad izquierda roja, mitad derecha blanca
     for (let y = 0; y < 8; y++) {
       for (let x = 0; x < 8; x++) {
         const color = x < 4 ? 0xFF0000FF : 0xFFFFFFFF;
@@ -290,7 +281,7 @@
       }
     }
 
-    GS.primType = 3; // triangle
+    GS.primType = 3;
     GS.iip = 0;
     GS.tme = 1;
     GS.curColor = [255, 255, 255];
@@ -301,15 +292,12 @@
     GS.pushVertex(200 << 4, 300 << 4); GS.curUV = [4, 8];
 
     GS.present();
-    log('  Triángulo texturizado enviado. Revisá el canvas.');
+    log('  Triángulo texturizado enviado.');
   }));
 
-  // === TEST 2: VIF → VU1 → GS ===
   $('testvif').addEventListener('click', () => guard(() => {
     log('=== TEST VIF→VU1→GS ===');
     setupTest();
-
-    // Tag PACKED: NLOOP=1, EOP=1, PRIM=0x03, NREG=1, REGS=[0x0E] (A+D)
     const tagLo = 1n | (1n << 15n) | (0x03n << 47n) | (1n << 60n);
     const tagHi = 0x0En;
     const dv = new DataView(VU1.mem.buffer);
@@ -317,7 +305,6 @@
     dv.setUint32(4, Number((tagLo >> 32n) & 0xFFFFFFFFn), true);
     dv.setUint32(8, Number(tagHi & 0xFFFFFFFFn), true);
     dv.setUint32(12, Number((tagHi >> 32n) & 0xFFFFFFFFn), true);
-
     VU1.vi[1] = 0;
     const xgkick = (0x40 << 25) | (1 << 11) | 0x6FC;
     VU1.loadMicro([[xgkick, 0x40000000]]);
@@ -325,7 +312,6 @@
     log('  XGKICK ejecutado. GS.gifDone=' + GS.gifDone);
   }));
 
-  // === TEST 3: LQI/SQI ===
   $('testlqisqi').addEventListener('click', () => guard(() => {
     log('=== TEST LQI/SQI ===');
     setupTest();
@@ -333,26 +319,19 @@
     VU1.memWrite(4, floatToBits(2.0), 4);
     VU1.memWrite(8, floatToBits(3.0), 4);
     VU1.memWrite(12, floatToBits(4.0), 4);
-
-    // LQI: op=0x40, dest=0xF, ft=1, is=2, x=0x37C
     const lqi = (0x40 << 25) | (0xF << 21) | (1 << 16) | (2 << 11) | 0x37C;
     VU1.vi[2] = 0;
     VU1.loadMicro([[lqi, 0x40000000]]);
     VU1.run(0, 10);
-
     log('  VF[1] = ' + JSON.stringify(VU1.readVF(1)));
     log('  VI[2] después de LQI = ' + VU1.vi[2] + ' (esperado: 1)');
   }));
 
-  // === TEST 4: C1 integers ===
-  // Encoding VU: op[31:25] | dest[24:21] | ft[20:16] | is[15:11] | id[10:6] | f[5:0]
   $('testc1int').addEventListener('click', () => guard(() => {
     log('=== TEST C1: integer ops ===');
     setupTest();
     VU1.vi[1] = 10; VU1.vi[2] = 3;
-    // IADD: id=3, is=1, it=2, f=0x30 → VI[3] = VI[1] + VI[2] = 13
     const iadd = (0x40 << 25) | (1 << 11) | (2 << 16) | (3 << 6) | 0x30;
-    // ISUB: id=4, is=1, it=2, f=0x31 → VI[4] = VI[1] - VI[2] = 7
     const isub = (0x40 << 25) | (1 << 11) | (2 << 16) | (4 << 6) | 0x31;
     VU1.loadMicro([[iadd, 0], [isub, 0x40000000]]);
     VU1.run(0, 10);
@@ -360,45 +339,37 @@
     log('  VI[4] (ISUB 10-3) = ' + VU1.vi[4] + ' (esperado 7)');
   }));
 
-  // === TEST 5: C1 branch ===
-  // B +1: branch a PC+1+imm = 2. Delay slot en PC=1 se ejecuta, PC=2 (target) también.
   $('testc1branch').addEventListener('click', () => guard(() => {
     log('=== TEST C1: branch ===');
     setupTest();
     const b = (0x20 << 25) | 1;
-    // IADD a VI[5]: id=5, is=1, it=2, f=0x30
     const iadd = (0x40 << 25) | (1 << 11) | (2 << 16) | (5 << 6) | 0x30;
     VU1.vi[1] = 100; VU1.vi[2] = 1;
     VU1.loadMicro([
-      [b, 0],              // PC=0: B +1 → branch a PC=2
-      [iadd, 0],           // PC=1: delay slot (se ejecuta) → VI[5] = 101
-      [iadd, 0],           // PC=2: branch target (se ejecuta) → VI[5] = 102
-      [iadd, 0x40000000],  // PC=3: E-bit → termina
+      [b, 0],
+      [iadd, 0],
+      [iadd, 0],
+      [iadd, 0x40000000],
     ]);
     VU1.run(0, 10);
-    log('  VI[5] después de B = ' + VU1.vi[5] + ' (esperado 102: delay slot + branch target)');
+    log('  VI[5] después de B = ' + VU1.vi[5] + ' (esperado 102)');
     log('  VU1.pc final = ' + VU1.pc + ' (esperado 4)');
   }));
 
-  // === TEST 6: C2 XGKICK ===
   $('testc2xgkick').addEventListener('click', () => guard(() => {
     log('=== TEST C2: XGKICK ===');
     setupTest();
     const dv = new DataView(VU1.mem.buffer);
-    const tagLo = 1n | (1n << 15n) | (0x06n << 47n) | (2n << 60n); // PRIM=6 sprite, NREG=2
-    const tagHi = 0x10n; // regs: 0=PRIM, 1=RGBAQ
+    const tagLo = 1n | (1n << 15n) | (0x06n << 47n) | (2n << 60n);
+    const tagHi = 0x10n;
     dv.setUint32(0, Number(tagLo & 0xFFFFFFFFn), true);
     dv.setUint32(4, Number((tagLo >> 32n) & 0xFFFFFFFFn), true);
     dv.setUint32(8, Number(tagHi & 0xFFFFFFFFn), true);
     dv.setUint32(12, Number((tagHi >> 32n) & 0xFFFFFFFFn), true);
-
-    // PRIM data
     dv.setUint32(16, 0x06, true);
     dv.setUint32(20, 0, true); dv.setUint32(24, 0, true); dv.setUint32(28, 0, true);
-    // RGBAQ data: R=255, G=0, B=0, A=128
     dv.setUint32(32, 0x80FF0000 | 0xFF, true);
     dv.setUint32(36, 0, true); dv.setUint32(40, 0, true); dv.setUint32(44, 0, true);
-
     VU1.vi[1] = 0;
     const xgkick = (0x40 << 25) | (1 << 11) | 0x6FC;
     VU1.loadMicro([[xgkick, 0x40000000]]);
@@ -406,16 +377,13 @@
     log('  XGKICK ejecutado. GS.gifDone=' + GS.gifDone);
   }));
 
-  // === TEST 7: Threads (placeholder) ===
   $('testthreads').addEventListener('click', () => guard(() => {
     log('=== TEST THREADS ===');
     setupTest();
     const st = kernel.state();
     log('  Threads actuales: ' + st.threads.size);
-    log('  (Test funcional requiere ELF con syscalls CreateThread/StartThread)');
   }));
 
-  // === TEST 8: Semáforo ===
   $('testsema').addEventListener('click', () => guard(() => {
     log('=== TEST SEMA ===');
     setupTest();
@@ -431,7 +399,96 @@
     }
   }));
 
-  // Mostrar estado inicial
+  // === TEST ELF sintético ===
+  $('testelf').addEventListener('click', () => guard(() => {
+    log('=== TEST ELF: triángulo vía GS desde código MIPS ===');
+    setupTest();
+
+    let pc = 0x00100000;
+    const dv = cpu.dv;
+    const emit = (ins) => { dv.setUint32(pc, ins, true); pc += 4; };
+
+    const loadImm = (reg, imm) => {
+      emit((0x0F << 26) | (reg << 16) | ((imm >>> 16) & 0xFFFF));
+      emit((0x0D << 26) | (reg << 21) | (reg << 16) | (imm & 0xFFFF));
+    };
+    const sw = (rt, off, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | (off & 0xFFFF));
+    const swr = (rt, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | 0);
+
+    // Configurar GS vía PRIV
+    loadImm(8, 0x12001000);
+    loadImm(9, 0x00000600);
+    sw(9, 0x00, 8);
+    loadImm(9, 0x00000000);
+    sw(9, 0x40, 8);
+    loadImm(9, 0x00000000);
+    sw(9, 0xE0, 8);
+    loadImm(9, 0x00000000);
+    sw(9, 0x70, 8);
+    loadImm(9, 0x00000000);
+    sw(9, 0x80, 8);
+    loadImm(9, 0x00000000);
+    sw(9, 0x100, 8);
+
+    // Dibujar vía GIF FIFO
+    loadImm(10, 0x12000080);
+
+    // Tag 1: PRIM + RGBAQ
+    loadImm(9, 0x00008001);
+    swr(9, 10);
+    loadImm(9, 0x20018000);
+    swr(9, 10);
+    loadImm(9, 0x00000010);
+    swr(9, 10);
+    loadImm(9, 0x00000000);
+    swr(9, 10);
+
+    loadImm(9, 0x00000003);
+    swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+
+    loadImm(9, 0x800000FF);
+    swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+
+    // Tag 2: XYZ2 (3 vértices)
+    loadImm(9, 0x00008003);
+    swr(9, 10);
+    loadImm(9, 0x10018000);
+    swr(9, 10);
+    loadImm(9, 0x00000005);
+    swr(9, 10);
+    loadImm(9, 0x00000000);
+    swr(9, 10);
+
+    loadImm(9, 0x06400640); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x064012C0); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x12C00C80); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+
+    // Exit
+    emit(0x24040000);
+    emit(0x24030004);
+    emit(0x0000000C);
+
+    cpu.pc = 0x00100000;
+    cpu.npc = 0x00100004;
+    log('  ELF sintético cargado. Ejecutando 200 pasos...');
+    try {
+      for (let i = 0; i < 200 && !cpu.halted; i++) cpu.step();
+      log('  Ejecución terminada. GS.frameReady=' + GS.frameReady);
+      GS.present();
+    } catch (e) {
+      log('  ERROR ejecutando: ' + e.message);
+    }
+  }));
+
   show();
 </script>
 </body>
