@@ -163,11 +163,11 @@
   }
 
   // Setup mínimo común a todos los tests.
-  // Escribe un loop infinito en 0x100000 para que "Ejecutar" no explote.
+  // Escribe BEQ $0,$0,-1 en 0x100000 → loop infinito (branch a sí mismo).
+  // Así "Ejecutar" no explota si se pulsa después de un test.
   function setupTest() {
     cpu.reset(0x00100000);
-    // j 0x00100000 (loop infinito) — evita "Salto inválido" si el usuario pulsa Ejecutar
-    cpu.dv.setUint32(0x00100000, 0x08000000, true);
+    cpu.dv.setUint32(0x00100000, 0x1000FFFF, true); // beq $0, $0, -1
     cpu.dv.setUint32(0x00100004, 0x00000000, true); // nop (delay slot)
     kernel.reset();
     GS.resetState();
