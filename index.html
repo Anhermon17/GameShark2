@@ -162,15 +162,21 @@
     show();
   }
 
-  // Setup mínimo común a todos los tests
+  // Setup mínimo común a todos los tests.
+  // Escribe un loop infinito en 0x100000 para que "Ejecutar" no explote.
   function setupTest() {
     cpu.reset(0x00100000);
+    // j 0x00100000 (loop infinito) — evita "Salto inválido" si el usuario pulsa Ejecutar
+    cpu.dv.setUint32(0x00100000, 0x08000000, true);
+    cpu.dv.setUint32(0x00100004, 0x00000000, true); // nop (delay slot)
     kernel.reset();
     GS.resetState();
     GS.framebuffer.fill(0xFF000000);
     $('out').textContent = '';
     $('diag').textContent = '';
   }
+
+  let programLoaded = false;
 
   // === Handlers de archivos ===
   $('elf').addEventListener('change', async (e) => {
@@ -184,6 +190,7 @@
       GS.framebuffer.fill(0xFF000000);
       GS.present();
       $('out').textContent = '';
+      programLoaded = true;
       log(`ELF cargado. Entry: 0x${hex(entry)}`);
       show();
     } catch (err) {
@@ -201,6 +208,7 @@
       kernel.reset();
       GS.resetState();
       GS.present();
+      programLoaded = true;
       log('BIOS cargada. PC=0xBFC00000. Pulsa Ejecutar.');
       show();
     } catch (err) {
@@ -233,6 +241,14 @@
       $('run').textContent = 'Ejecutar';
       return;
     }
+    // Protección: si no hay programa cargado ni loop, avisar y no ejecutar
+    if (!programLoaded) {
+      const ins = cpu.read32(cpu.pc);
+      if (ins === 0 && cpu.pc === 0) {
+        log('No hay programa cargado. Cargá un ELF o BIOS primero.');
+        return;
+      }
+    }
     running = true;
     $('run').textContent = 'Pausa';
     runFrame();
@@ -243,6 +259,7 @@
   $('reset').addEventListener('click', () => {
     running = false;
     $('run').textContent = 'Ejecutar';
+    programLoaded = false;
     cpu.reset(cpu.pc);
     kernel.reset();
     GS.resetState();
@@ -328,14 +345,15 @@
   }));
 
   // === TEST 4: C1 integers ===
+  // Encoding VU: op[31:25] | dest[24:21] | ft[20:16] | is[15:11] | id[10:6] | f[5:0]
   $('testc1int').addEventListener('click', () => guard(() => {
     log('=== TEST C1: integer ops ===');
     setupTest();
     VU1.vi[1] = 10; VU1.vi[2] = 3;
-    // IADD: op=0x40, id=3, f=0x30
-    const iadd = (0x40 << 25) | (3 << 21) | (1 << 11) | (2 << 16) | 0x30;
-    // ISUB: op=0x40, id=4, f=0x31
-    const isub = (0x40 << 25) | (4 << 21) | (1 << 11) | (2 << 16) | 0x31;
+    // IADD: id=3, is=1, it=2, f=0x30 → VI[3] = VI[1] + VI[2] = 13
+    const iadd = (0x40 << 25) | (1 << 11) | (2 << 16) | (3 << 6) | 0x30;
+    // ISUB: id=4, is=1, it=2, f=0x31 → VI[4] = VI[1] - VI[2] = 7
+    const isub = (0x40 << 25) | (1 << 11) | (2 << 16) | (4 << 6) | 0x31;
     VU1.loadMicro([[iadd, 0], [isub, 0x40000000]]);
     VU1.run(0, 10);
     log('  VI[3] (IADD 10+3) = ' + VU1.vi[3] + ' (esperado 13)');
@@ -343,20 +361,23 @@
   }));
 
   // === TEST 5: C1 branch ===
+  // B +1: branch a PC+1+imm = 2. Delay slot en PC=1 se ejecuta, PC=2 (target) también.
   $('testc1branch').addEventListener('click', () => guard(() => {
     log('=== TEST C1: branch ===');
     setupTest();
-    const b = (0x20 << 25) | 1;   // B +1 (salta 1 instrucción)
-    const iadd = (0x40 << 25) | (5 << 21) | (1 << 11) | (2 << 16) | 0x30;
+    const b = (0x20 << 25) | 1;
+    // IADD a VI[5]: id=5, is=1, it=2, f=0x30
+    const iadd = (0x40 << 25) | (1 << 11) | (2 << 16) | (5 << 6) | 0x30;
     VU1.vi[1] = 100; VU1.vi[2] = 1;
     VU1.loadMicro([
-      [b, 0],
-      [iadd, 0],        // delay slot — se ejecuta
-      [iadd, 0],        // debería saltarse
-      [iadd, 0x40000000],
+      [b, 0],              // PC=0: B +1 → branch a PC=2
+      [iadd, 0],           // PC=1: delay slot (se ejecuta) → VI[5] = 101
+      [iadd, 0],           // PC=2: branch target (se ejecuta) → VI[5] = 102
+      [iadd, 0x40000000],  // PC=3: E-bit → termina
     ]);
     VU1.run(0, 10);
-    log('  VI[5] después de B = ' + VU1.vi[5] + ' (esperado 101)');
+    log('  VI[5] después de B = ' + VU1.vi[5] + ' (esperado 102: delay slot + branch target)');
+    log('  VU1.pc final = ' + VU1.pc + ' (esperado 4)');
   }));
 
   // === TEST 6: C2 XGKICK ===
