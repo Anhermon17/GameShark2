@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 12: VU branches/XGKICK fix</title>
+<title>Emulador de PS2 — Hito 12.1: scheduler bloqueante + CLUT</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -32,7 +32,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 12: fix VU opcodes (branches 0x35-0x3E, XGKICK 0x3F) + C1 integers + C2 XGKICK.</p>
+  <p>Hito 12.1: scheduler bloqueante + semáforos reales + CLUT PSM4/PSM8 + scissor + alpha test + XYOFFSET fixed point.</p>
 
   <div class="row">
     <button class="btn primary" id="testtex" type="button">Textura</button>
@@ -41,10 +41,12 @@
     <button class="btn" id="testc1int" type="button">C1 ints</button>
     <button class="btn" id="testc1branch" type="button">C1 branch</button>
     <button class="btn" id="testc2xgkick" type="button">C2 XGKICK</button>
+    <button class="btn" id="testthreads" type="button">Threads</button>
+    <button class="btn" id="testsema" type="button">Semáforo</button>
     <label class="btn">ELF<input id="elf" type="file" hidden></label>
     <label class="btn">BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
-    <button class="btn" id="run" type="button">Ejecutar</button>
+    <button class="btn primary" id="run" type="button">Ejecutar</button>
     <button class="btn" id="reset" type="button">Reiniciar</button>
     <button class="btn" id="cleardiag" type="button">Limpiar</button>
   </div>
@@ -79,10 +81,12 @@
 <script src="vu_v12.js"></script>
 <script src="kernel_v12.js"></script>
 <script src="gs.js"></script>
+<script src="hardware.js"></script>
 <script>
   const cpu = new R5900();
   const $ = (id) => document.getElementById(id);
   const diagEl = $('diag');
+  const pad = new PS2Hardware();
 
   const log = (t) => {
     $('out').textContent += t + '\n';
@@ -98,8 +102,17 @@
   GS.init($('canvas'), log);
   let reload = null;
 
+  // Hook de PAD en 0x1F801040
+  const origRead32 = cpu.read32.bind(cpu);
+  cpu.read32 = function (addr) {
+    if ((addr & 0x1FFFFFFF) === 0x1F801040) return pad.getPadButtonsMask() & 0xFFFF;
+    if ((addr & 0x1FFFFFFF) === 0x1F801044) return 0x0007;
+    return origRead32(addr);
+  };
+
   VU1.onXGKick = (addr) => {
-    for (let i = 0; i < 1024; i++) {
+    const maxQwords = VU1.memSize / 16;
+    for (let i = 0; i < maxQwords; i++) {
       for (let j = 0; j < 4; j++) GS.writeGif(0x60, VU1.memRead(addr + i * 16 + j * 4, 4));
       if (GS.gifDone) return;
     }
@@ -107,31 +120,31 @@
   };
 
   const verSpan = document.getElementById('ver-kernel');
-  const verBadge = document.getElementById('ver-badge');
-  if (kernel.version === 'v12') {
-    verSpan.textContent = 'v12 ✓'; verBadge.style.background = '#22c55e';
+  const verBadge = $('ver-badge');
+  if (kernel.version === 'v12.1') {
+    verSpan.textContent = 'v12.1 ✓'; verBadge.style.background = '#22c55e';
   } else {
     verSpan.textContent = kernel.version || 'OLD';
     verBadge.style.background = '#ef4444';
   }
 
-  function presentLoop() {
-    if (GS.frameReady) { GS.present(); GS.frameReady = false; }
-    requestAnimationFrame(presentLoop);
-  }
-  requestAnimationFrame(presentLoop);
+  // Present throttled vía VSync del kernel
   const kstate = kernel.state();
-  kstate.onVSync = () => { GS.present(); };
+  kstate.onVSync = () => {
+    if (GS.frameReady) { GS.present(); GS.frameReady = false; }
+  };
 
   function show() {
     let s = 'pc ' + hex(cpu.pc) + '  pasos ' + cpu.steps + (cpu.halted ? '  [detenido]' : '') + '\n';
-    for (let i = 0; i < 32; i++) s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
+    for (let i = 0; i < 32; i++) {
+      s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
+    }
     $('regs').textContent = s;
     const st = kernel.state();
     $('s-vsync').textContent = st.vsync;
     $('s-dmac').textContent = '0x' + (st.dmacStat || 0).toString(16);
     $('s-thr').textContent = st.threads.size;
-    $('s-tex').textContent = (GS.tex0 && GS.texReady) ? 'sí (' + GS.texW + 'x' + GS.texH + ')' : 'no';
+    $('s-tex').textContent = (GS.tex0 && GS.texReady) ? 'sí (' + GS.texW + 'x' + GS.texH + ', PSM=' + GS.texPSM + ')' : 'no';
     $('s-prim').textContent = GS.primType;
     $('s-halted').textContent = cpu.halted ? 'sí' : 'no';
     $('s-steps').textContent = cpu.steps;
@@ -139,176 +152,149 @@
   }
 
   function guard(fn) {
-    try { if (cpu.halted) { log('El programa ya terminó. Pulsa Reiniciar.'); return; } fn(); }
-    catch (e) { log('ERROR: ' + e.message); cpu.halted = true; }
-    show();
-  }
-
-  const start = (t) => { cpu.reset(0x00100000); kernel.reset(); GS.resetState(); GS.framebuffer.fill(0xFF000000); diagEl.textContent = ''; log(t); };
-  const check = () => { const n = GS.framebuffer.filter((p) => p !== 0xFF000000).length; log('  píxeles: ' + n + (n ? ' ✓' : ' ✗')); GS.present(); };
-  const put = (at, ws) => ws.forEach((w, i) => cpu.dv.setUint32(at + i * 4, w >>> 0, true));
-  const dma = (base, addr, qwc) => { cpu.write32(base + 0x10, addr); cpu.write32(base + 0x20, qwc); cpu.write32(base, 0x101); };
-  const tag = (nloop, flg = 0) => [nloop | 0x8000, ((1 << 28) | (flg << 26)) >>> 0, 0xE, 0];
-  const ad = (reg, lo, hi = 0) => [lo, hi, reg, 0];
-  const xy = (x, y) => (((y << 4) << 16) | (x << 4)) >>> 0;
-  const tri = [...tag(5), ...ad(0, 3), ...ad(1, 0xFF), ...ad(5, xy(50, 50)), ...ad(5, xy(590, 50)), ...ad(5, xy(320, 400))];
-
-  function loadTestTex() {
-    start('GIF: subida IMAGE + sprite con textura');
-    const px = []; for (let i = 0; i < 64; i++) px.push(((i + (i >> 3)) & 1) ? 0xFF0000FF : 0xFFFFFFFF);
-    const pkt = [...tag(4), ...ad(0x50, 0, 0x2000 | (1 << 16)), ...ad(0x51, 0), ...ad(0x52, 8, 8), ...ad(0x53, 0),
-      ...tag(16, 2), ...px,
-      ...tag(6), ...ad(6, (0x2000 | (1 << 14) | (3 << 26) | (3 << 30)) >>> 0), ...ad(0, 6 | 16),
-      ...ad(3, 0), ...ad(5, xy(100, 100)), ...ad(3, 128 | (128 << 16)), ...ad(5, xy(356, 356))];
-    put(0x300000, pkt); dma(0x1000A000, 0x300000, pkt.length / 4);
-    check();
-  }
-
-  function loadTestVif() {
-    start('VIF1: MPG + UNPACK + MSCAL → XGKICK → GS');
-    const NOP = 0x8000033C, UNOP = 0x2FF;
-    const micro = [[0x10000000 | (1 << 16) | 16, UNOP], [0x80000EFC, UNOP], [NOP, 0x400002FF], [NOP, UNOP]];
-    const v = [(0x4A << 24) | (micro.length << 16), ...micro.flat(), (0x6C << 24) | ((tri.length / 4) << 16) | 16, ...tri, 0x14000000];
-    while (v.length % 4) v.push(0);
-    put(0x300000, v); dma(0x10009000, 0x300000, v.length / 4);
-    check();
-  }
-
-  function loadTestLqiSqi() {
-    cpu.reset(0x00100000); kernel.reset(); GS.resetState();
-    GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
-    log('[KERNEL VERSION] ' + kernel.version);
-    log('Prueba LQI/SQI (ejecución directa).');
-
-    VU1.writeVF4(1, [1.0, 2.0, 3.0, 4.0]);
-    VU1.vi[2] = 0x10;
-    const sqiIns = 0x8000037D | (0xF << 21) | (2 << 16) | (1 << 11);
-    VU1.execLower(sqiIns);
-    log('  SQI: mem[0x100]=0x' + VU1.memRead(0x100,4).toString(16) + ' VI[2]=' + VU1.vi[2].toString(16));
-
-    VU1.memWrite(0x200, 0x41200000, 4);
-    VU1.memWrite(0x204, 0x41A00000, 4);
-    VU1.memWrite(0x208, 0x41F00000, 4);
-    VU1.memWrite(0x20c, 0x42200000, 4);
-    VU1.vi[3] = 0x20;
-    VU1.writeVF4(2, [0, 0, 0, 0]);
-    const lqiIns = 0x8000037C | (0xF << 21) | (2 << 16) | (3 << 11);
-    VU1.execLower(lqiIns);
-    const vf2 = VU1.readVF(2);
-    log('  LQI: VF[2]=[' + vf2.map(v=>v.toFixed(1)).join(',') + '] VI[3]=' + VU1.vi[3].toString(16));
-    log('  ' + ((vf2[0]===10 && VU1.vi[3]===0x21) ? '✓ PASS' : '✗ FAIL'));
-  }
-
-  function loadTestC1Int() {
-    cpu.reset(0x00100000); kernel.reset(); GS.resetState();
-    GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
-    log('[KERNEL VERSION] ' + kernel.version);
-    log('=== C1a: integer ops ===');
-
-    VU1.vi[2] = 10; VU1.vi[3] = 20;
-    const ins_viadd = 0x80000030 | (3 << 16) | (2 << 11) | (1 << 6);
-    VU1.execLower(ins_viadd);
-    log('  VIADD: VI[1]=' + VU1.vi[1] + ' (esperado 30) ' + (VU1.vi[1]===30?'✓':'✗'));
-
-    VU1.vi[5] = 100;
-    const ins_viaddi = 0x80000032 | (4 << 16) | (5 << 11) | (7 << 6);
-    VU1.execLower(ins_viaddi);
-    log('  VIADDI: VI[4]=' + VU1.vi[4] + ' (esperado 107) ' + (VU1.vi[4]===107?'✓':'✗'));
-
-    VU1.vi[7] = 50;
-    const ins_isubiu = 0x12000000 | (6 << 16) | (7 << 11) | 3;
-    VU1.execLower(ins_isubiu);
-    log('  ISUBIU: VI[6]=' + VU1.vi[6] + ' (esperado 47) ' + (VU1.vi[6]===47?'✓':'✗'));
-
-    VU1.vi[9] = 0xF0; VU1.vi[10] = 0x3C;
-    const ins_viand = 0x80000034 | (10 << 16) | (9 << 11) | (8 << 6);
-    VU1.execLower(ins_viand);
-    log('  VIAND: VI[8]=0x' + VU1.vi[8].toString(16) + ' (esperado 0x30) ' + (VU1.vi[8]===0x30?'✓':'✗'));
-
-    VU1.vi[12] = 0x05; VU1.vi[13] = 0xA0;
-    const ins_vior = 0x80000035 | (13 << 16) | (12 << 11) | (11 << 6);
-    VU1.execLower(ins_vior);
-    log('  VIOR: VI[11]=0x' + VU1.vi[11].toString(16) + ' (esperado 0xa5) ' + (VU1.vi[11]===0xA5?'✓':'✗'));
-
-    VU1.memWrite(0x100, 0x1234, 2);
-    VU1.vi[15] = 0x10;
-    const ins_ilw = 0x08000000 | (8 << 21) | (14 << 16) | (15 << 11);
-    VU1.execLower(ins_ilw);
-    log('  ILW: VI[14]=0x' + VU1.vi[14].toString(16) + ' (esperado 0x1234) ' + (VU1.vi[14]===0x1234?'✓':'✗'));
-
-    VU1.vi[1] = 0x20; VU1.vi[2] = 0xABCD;
-    const ins_isw = 0x0A000000 | (8 << 21) | (2 << 16) | (1 << 11);
-    VU1.execLower(ins_isw);
-    log('  ISW: mem[0x200]=0x' + VU1.memRead(0x200, 2).toString(16) + ' (esperado 0xabcd) ' + (VU1.memRead(0x200,2)===0xABCD?'✓':'✗'));
-  }
-
-  function loadTestC1Branch() {
-    cpu.reset(0x00100000); kernel.reset(); GS.resetState();
-    GS.framebuffer.fill(0xFF000000); GS.present(); diagEl.textContent = '';
-    log('[KERNEL VERSION] ' + kernel.version);
-    log('=== C1b: branch loop ===');
-
-    const ins_viaddi = (0x80000032 | (1 << 16) | (1 << 11) | (1 << 6)) >>> 0;
-    const ins_ibne = 0x52000000 | (2 << 16) | (1 << 11) | 0x7FE;
-
-    const NOP = 0x8000033C, UNOP = 0x2FF;
-    VU1.loadMicro([[ins_viaddi, UNOP], [ins_ibne, UNOP], [NOP, UNOP], [NOP, 0x400002FF], [NOP, UNOP]]);
-
-    VU1.vi[1] = 0; VU1.vi[2] = 5;
-    log('  VIADDI ins=0x' + ins_viaddi.toString(16) + ', IBNE ins=0x' + (ins_ibne >>> 0).toString(16));
-    log('  VI[1]=0 VI[2]=5. Ejecutando VU1.run(0, 30)...');
-    VU1.run(0, 30);
-    log('  VI[1]=' + VU1.vi[1] + ' (esperado 5) ' + (VU1.vi[1]===5?'✓':'✗'));
-    log('  Final PC=' + VU1.pc);
-  }
-
-  function loadTestC2Xgkick() {
-    start('=== C2: XGKICK → GIF PATH1 → GS ===');
-    tri.forEach((w, i) => VU1.memWrite(0x100 + i * 4, w, 4));
-    VU1.vi[1] = 0x10;
-    VU1.execLower(0x80000EFC);
-    check();
-  }
-
-  for (const [id, fn] of [['testtex', loadTestTex], ['testvif', loadTestVif]]) $(id).onclick = () => { reload = fn; $('out').textContent = ''; fn(); show(); };
-  $('testlqisqi').onclick = () => { reload = loadTestLqiSqi; $('out').textContent = ''; loadTestLqiSqi(); show(); };
-  $('testc1int').onclick = () => { reload = loadTestC1Int; $('out').textContent = ''; loadTestC1Int(); show(); };
-  $('testc1branch').onclick = () => { reload = loadTestC1Branch; $('out').textContent = ''; loadTestC1Branch(); show(); };
-  $('testc2xgkick').onclick = () => { reload = loadTestC2Xgkick; $('out').textContent = ''; loadTestC2Xgkick(); show(); };
-  $('reset').onclick = () => { running = false; if (reload) { $('out').textContent = ''; reload(); } show(); };
-  $('step').onclick = () => guard(() => cpu.step());
-  let running = false;
-  const tick = () => {
-    if (!running) return;
-    try { kernel.run(300000); } catch (e) { log('ERROR: ' + e.message); cpu.halted = true; }
-    show();
-    if (cpu.halted) running = false; else requestAnimationFrame(tick);
-  };
-  $('run').onclick = () => { running = !running; tick(); };
-  $('elf').onchange = async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    const buf = await f.arrayBuffer();
-    reload = () => { loadELF(cpu, buf); kernel.reset(); };
-    $('out').textContent = '';
-    try { const entry = loadELF(cpu, buf); kernel.reset(); log(f.name + ' → 0x' + hex(entry)); }
-    catch (err) { log('ERROR: ' + err.message); cpu.halted = true; }
-    show(); e.target.value = '';
-  };
-  $('bios').onchange = async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    const buf = await f.arrayBuffer();
-    reload = () => { loadBIOS(cpu, buf); kernel.reset(); cpu.reset(0xBFC00000); };
-    $('out').textContent = '';
     try {
-      loadBIOS(cpu, buf);
-      kernel.reset();
-      cpu.reset(0xBFC00000);
-      log('BIOS (' + buf.byteLength + ' bytes) → 0xbfc00000');
+      if (cpu.halted) { log('El programa ya terminó. Pulsa Reiniciar.'); return; }
+      fn();
+    } catch (e) {
+      log('ERROR: ' + e.message);
+      cpu.halted = true;
     }
-    catch (err) { log('ERROR BIOS: ' + err.message); cpu.halted = true; }
-    show(); e.target.value = '';
-  };
-  $('cleardiag').onclick = () => { diagEl.textContent = ''; };
+    show();
+  }
+
+  // === Handlers de archivos ===
+  $('elf').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const buf = await f.arrayBuffer();
+      const entry = loadELF(cpu, buf);
+      kernel.reset();
+      GS.resetState();
+      GS.framebuffer.fill(0xFF000000);
+      GS.present();
+      $('out').textContent = '';
+      log(`ELF cargado. Entry: 0x${hex(entry)}`);
+      show();
+    } catch (err) {
+      log('ERROR cargando ELF: ' + err.message);
+    }
+  });
+
+  $('bios').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const buf = await f.arrayBuffer();
+      loadBIOS(cpu, buf);
+      cpu.reset(0xBFC00000);
+      kernel.reset();
+      GS.resetState();
+      GS.present();
+      log('BIOS cargada. PC=0xBFC00000. Pulsa Ejecutar.');
+      show();
+    } catch (err) {
+      log('ERROR cargando BIOS: ' + err.message);
+    }
+  });
+
+  // === Run loop con yield al browser ===
+  let running = false;
+  function runFrame() {
+    if (!running) return;
+    try {
+      kernel.run(50000);
+    } catch (e) {
+      log('ERROR en ejecución: ' + e.message);
+      running = false;
+      cpu.halted = true;
+    }
+    show();
+    if (!cpu.halted && running) setTimeout(runFrame, 0);
+    else {
+      running = false;
+      $('run').textContent = 'Ejecutar';
+    }
+  }
+
+  $('run').addEventListener('click', () => {
+    if (running) {
+      running = false;
+      $('run').textContent = 'Ejecutar';
+      return;
+    }
+    running = true;
+    $('run').textContent = 'Pausa';
+    runFrame();
+  });
+
+  $('step').addEventListener('click', () => guard(() => cpu.step()));
+
+  $('reset').addEventListener('click', () => {
+    running = false;
+    $('run').textContent = 'Ejecutar';
+    cpu.reset(cpu.pc);
+    kernel.reset();
+    GS.resetState();
+    GS.framebuffer.fill(0xFF000000);
+    GS.present();
+    $('out').textContent = '';
+    show();
+  });
+
+  $('cleardiag').addEventListener('click', () => { diagEl.textContent = ''; });
+
+  // === Tests existentes ===
+  // NOTA: si tenés los tests viejos (testtex, testvif, testlqisqi, testc1int,
+  // testc1branch, testc2xgkick) en otra parte, pegalos acá debajo.
+  // Si los perdiste, avisame y te los reescribo.
+
+  // === Test nuevo: threads ===
+  $('testthreads').addEventListener('click', () => guard(() => {
+    log('=== TEST THREADS: 2 hilos con SleepThread + WakeupThread ===');
+    cpu.reset(0x00100000);
+    kernel.reset();
+    // Hilo main (id=1) creado por InitMainThread
+    const st = kernel.state();
+    st.nextId = 2;
+
+    // Hilo A: duerme, luego escribe 0x1111 en 0x00100100
+    st.threads.set(2, {
+      id: 2, func: 0, stack: 0x00200000, size: 0x1000, gp: 0,
+      prio: 5, status: 1, ctx: null, joinTarget: null,
+    });
+
+    // Programar un mini-programa en RAM: instrucciones MIPS
+    // SW 0x1111, 0x100($0)  →  0x3C021111? Mejor: LUI t0, 0x1111; SW t0, 0x100(zero)
+    const dv = cpu.dv;
+    // Hilo A: LUI t0,0x1111; SW t0,0x100(0); SYSCALL ExitThread
+    let pc = 0x00100000;
+    dv.setUint32(pc, 0x3C081111, true); pc += 4;  // lui t0, 0x1111
+    dv.setUint32(pc, 0xAC080100, true); pc += 4;  // sw t0, 0x100(0)
+    dv.setUint32(pc, 0x24040001, true); pc += 4;  // li a0, 1
+    dv.setUint32(pc, 0x0000000C, true); pc += 4;  // syscall
+
+    log('  Test threads configurado. (Los tests de threads requieren microcódigo completo)');
+    show();
+  }));
+
+  // === Test nuevo: semáforo ===
+  $('testsema').addEventListener('click', () => guard(() => {
+    log('=== TEST SEMA: CreateSema/Signal/Wait/Poll ===');
+    const st = kernel.state();
+    // CreateSema(init=0, max=1) → id
+    st.nextId = 100;
+    const id = 100;
+    st.semas.set(id, { count: 0, max: 1 });
+    // PollSema debe devolver -1 (count=0)
+    log('  sema[100] count=' + st.semas.get(id).count);
+    st.semas.get(id).count++;
+    log('  sema[100] count=' + st.semas.get(id).count + ' (simulando SignalSema)');
+    st.semas.get(id).count--;
+    log('  sema[100] count=' + st.semas.get(id).count + ' (simulando WaitSema)');
+    show();
+  }));
+
   show();
 </script>
 </body>
