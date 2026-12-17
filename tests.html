@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>Pruebas de CPU</title>
+<h1>Pruebas R5900</h1><pre id="out"></pre>
+<script src="r5900.js"></script><script src="vu_v12.js"></script><script src="ps2_mmi.js"></script>
+<script>
+const RS = 8, RT = 9, RD = 10;
+const mmi = (fn, sa) => ((0x1C << 26) | (RS << 21) | (RT << 16) | (RD << 11) | (sa << 6) | fn) >>> 0;
+// [nombre, instrucción, rs, rt, rd esperado, SA]
+const TESTS = [
+  ['PADDW',   mmi(0x08, 0x00), [1,2,0x7FFFFFFF,4], [10,20,1,40], [11,22,0x80000000,44]],
+  ['PADDSW',  mmi(0x08, 0x10), [1,2,0x7FFFFFFF,4], [10,20,1,40], [11,22,0x7FFFFFFF,44]],
+  ['PEXTLW',  mmi(0x08, 0x12), [1,2,3,4], [5,6,7,8], [5,1,6,2]],
+  ['PPACW',   mmi(0x08, 0x13), [1,2,3,4], [5,6,7,8], [5,7,1,3]],
+  ['PCEQB',   mmi(0x28, 0x0A), [0x11223344,0,0,0], [0x11003300,0,0,0], [0xFF00FF00,-1,-1,-1]],
+  ['QFSRV',   mmi(0x28, 0x1B), [1,2,3,4], [5,6,7,8], [6,7,8,1], 4],
+  ['PCPYLD',  mmi(0x09, 0x0E), [1,2,3,4], [5,6,7,8], [5,6,1,2]],
+  ['PCPYUD',  mmi(0x29, 0x0E), [1,2,3,4], [5,6,7,8], [3,4,7,8]],
+  ['POR',     mmi(0x29, 0x12), [1,2,3,4], [5,6,7,8], [5,6,7,12]],
+  ['PSLLW',   mmi(0x3C, 4),    [0,0,0,0], [5,6,7,8], [80,96,112,128]],
+  ['PLZCW',   mmi(0x04, 0),    [1,-1,0,0], [0,0,0,0], [30,31,0,0]],
+  ['MULT1',   mmi(0x18, 0),    [7,0,0,0], [6,0,0,0], [42,0,0,0]],
+];
+let ok = 0, total = 0;
+const out = document.getElementById('out');
+function check(name, fn) {
+  total++;
+  try {
+    const [got, want] = fn();
+    const pass = want.every((v, i) => (got[i] >>> 0) === (v >>> 0));
+    if (pass) ok++;
+    out.textContent += (pass ? 'OK    ' : 'FALLA ') + name + (pass ? '' : ' → ' + Array.from(got)) + '\n';
+  } catch (e) { out.textContent += 'ERROR ' + name + ': ' + e.message + '\n'; }
+}
+VU0.init(false, () => {});
+const cpu = new R5900();
+const run = (ins) => { cpu.dv.setUint32(0x100000, ins, true); cpu.step(); };
+for (const [name, ins, rs, rt, want, sa = 0] of TESTS) check(name, () => {
+  cpu.reset(0x100000);
+  cpu.gpr.set(rs, RS * 4); cpu.gpr.set(rt, RT * 4); cpu.sa = sa;
+  run(ins);
+  return [cpu.gpr.slice(RD * 4, RD * 4 + 4), want];
+});
+check('LQC2 + SQC2', () => {
+  cpu.reset(0x100000);
+  [11,22,33,44].forEach((v, i) => cpu.write32(0x200000 + i * 4, v));
+  cpu.set(RS, 0x200000);
+  run(((0x36 << 26) | (RS << 21) | (5 << 16)) >>> 0);
+  cpu.pc = 0x100000; cpu.npc = 0x100004;
+  run(((0x3E << 26) | (RS << 21) | (5 << 16) | 16) >>> 0);
+  return [[0,4,8,12].map((o) => cpu.read32(0x200010 + o)), [11,22,33,44]];
+});
+out.textContent += '\n' + ok + ' de ' + total + ' correctas';
+</script>
