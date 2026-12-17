@@ -118,7 +118,7 @@ const GS = {
     } else {
       const r = next();
       if (r === 0x0E) this.reg(c & 0xFF, a, b);
-      else if (r === 1) this.reg(1, (a & 255) | ((b & 255) << 8) | ((c & 255) << 16) | ((d & 255) << 24), 0);
+      else if (r === 1) this.reg(1, a >>> 0, 0);   // RGBAQ: todos los bytes en a (fix)
       else if (r === 3) this.reg(3, (a & 0x3FFF) | ((b & 0x3FFF) << 16), 0);
       else if (r === 4 || r === 5) { if (!(d & 0x8000)) this.reg(5, (a & 0xFFFF) | ((b & 0xFFFF) << 16), 0); }
       else if (r !== 0x0F) this.reg(r, a, b);
