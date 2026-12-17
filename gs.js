@@ -1,26 +1,29 @@
-// Rasterizer GS v12.1 — CLUT PSM4/PSM8, scissor, alpha test, XYOFFSET fixed point
+// Rasterizer GS v12.2 — VRAM 4MB con layout PS2, transferencias, blending, TEX1, CLUT
 const GS = {
+  // === Framebuffer (output al canvas 640x448) ===
   framebuffer: null,
+  ctx: null, canvas: null, width: 640, height: 448,
+
+  // === VRAM real de 4MB (1M words de 32 bits) ===
+  vram: null,
+  VRAM_SIZE: 1 << 20,
+
+  // === Registros de estado ===
   fbv: 0, fbw: 0, fbh: 0, fbp: 0,
   dbv: 0, dbw: 0, dbh: 0, dbp: 0,
   dispfb: 0,
   scissorX1: 0, scissorY1: 0, scissorX2: 2047, scissorY2: 2047,
   offsetX: 0, offsetY: 0,
-  ctx: null, canvas: null, width: 640, height: 448,
-  rgb: [[0x80, 0x80, 0x80], [0x80, 0x80, 0x80], [0x80, 0x80, 0x80]],
-  curColor: [0x80, 0x80, 0x80],
+  primType: 0, iip: 0, tme: 0,
+  curColor: [0x80, 0x80, 0x80, 0x80],
   curUV: [0, 0],
-  pendingUV: null,
-  primType: 0, primCount: 0,
-  queue: [], vtxCount: 0,
-  frameReady: false, log: null,
-  pendingRegs: [],
   tex0: null, tex1: null, tex2: null, clut: null,
-  tex: null, texW: 0, texH: 0, texReady: false,
-  texPSM: 0, texTBW: 0,
-  alpha: 0, test: 0, fba: 0, fogcol: 0, prmod: 0,
-  iip: 0, tme: 0,
-  verbose: false,
+  texW: 0, texH: 0, texReady: false, texPSM: 0,
+  test: 0, alpha: 0, fba: 0, fogcol: 0, prmod: 0,
+  queue: [], frameReady: false, verbose: false, log: null,
+
+  // === Transfer state ===
+  blt: { bp: 0, bw: 0, psm: 0, x: 0, y: 0, w: 0, h: 0, dir: -1, active: false, pxIdx: 0 },
 
   init(canvas, log) {
     this.canvas = canvas;
@@ -29,6 +32,7 @@ const GS = {
     this.height = canvas.height;
     this.framebuffer = new Uint32Array(this.width * this.height);
     this.framebuffer.fill(0xFF000000);
+    if (!this.vram) this.vram = new Uint32Array(this.VRAM_SIZE);
     this.log = log || (() => {});
     this.resetState();
   },
@@ -39,21 +43,16 @@ const GS = {
     this.dispfb = 0;
     this.scissorX1 = 0; this.scissorY1 = 0; this.scissorX2 = 2047; this.scissorY2 = 2047;
     this.offsetX = 0; this.offsetY = 0;
-    this.primType = 0; this.primCount = 0; this.vtxCount = 0;
-    this.queue.length = 0;
-    this.curColor = [0x80, 0x80, 0x80];
-    this.rgb = [[0x80, 0x80, 0x80], [0x80, 0x80, 0x80], [0x80, 0x80, 0x80]];
+    this.primType = 0; this.iip = 0; this.tme = 0;
+    this.curColor = [0x80, 0x80, 0x80, 0x80];
     this.curUV = [0, 0];
-    this.pendingUV = null;
+    this.queue.length = 0;
+    this.tex0 = null; this.tex1 = null; this.tex2 = null; this.clut = null;
+    this.texW = 0; this.texH = 0; this.texReady = false; this.texPSM = 0;
+    this.test = 0; this.alpha = 0; this.fba = 0; this.fogcol = 0; this.prmod = 0;
     this.frameReady = false;
     this.qw = []; this.gif = null; this.gifDone = true;
-    (this.vram ||= new Uint32Array(1 << 20)).fill(0);
-    this.tex0 = null; this.tex1 = null; this.tex2 = null; this.clut = null;
-    this.tex = null; this.texW = 0; this.texH = 0; this.texReady = false;
-    this.texPSM = 0; this.texTBW = 0;
-    this.alpha = 0; this.test = 0; this.fba = 0; this.fogcol = 0; this.prmod = 0;
-    this.iip = 0; this.tme = 0;
-    this.blt = null; this.px = 0; this.rw = 0; this.rh = 0; this.dx = 0; this.dy = 0;
+    this.blt = { bp: 0, bw: 0, psm: 0, x: 0, y: 0, w: 0, h: 0, dir: -1, active: false, pxIdx: 0 };
     this.imr = 0; this.csr = 0;
   },
 
@@ -135,7 +134,8 @@ const GS = {
         this.tme = (lo >>> 4) & 1;
         this.queue.length = 0;
         break;
-      case 0x01: this.curColor = [lo & 255, (lo >>> 8) & 255, (lo >>> 16) & 255]; break;
+      case 0x01: this.curColor = [lo & 255, (lo >>> 8) & 255, (lo >>> 16) & 255, (lo >>> 24) & 255]; break;
+      case 0x02: this.stq = { s: lo, t: hi }; break;
       case 0x03: this.curUV = [(lo & 0x3FFF) / 16, ((lo >>> 16) & 0x3FFF) / 16]; break;
       case 0x04: case 0x05:
         this.pushVertex((lo & 0xFFFF), (lo >>> 16));
@@ -154,8 +154,11 @@ const GS = {
       }
       case 0x07: {
         this.tex1 = {
-          lcm: lo & 1, mxl: (lo >>> 2) & 7, mmag: (lo >>> 5) & 1,
-          mmin: (lo >>> 6) & 7, k: (lo >>> 5) & 0xFFF,
+          lcm: lo & 1,
+          mxl: (lo >>> 2) & 7,
+          mmag: (lo >>> 5) & 1,
+          mmin: (lo >>> 6) & 7,
+          k: (lo >>> 5) & 0xFFF,
         };
         break;
       }
@@ -169,75 +172,182 @@ const GS = {
         break;
       }
       case 0x18: this.offsetX = lo & 0xFFFF; this.offsetY = hi & 0xFFFF; break;
-      case 0x50: this.blt = { bp: hi & 0x3FFF, bw: (hi >>> 16) & 0x3F, psm: (hi >>> 24) & 0x3F }; break;
-      case 0x51: this.dx = hi & 0x7FF; this.dy = (hi >>> 16) & 0x7FF; break;
-      case 0x52: this.rw = lo & 0xFFF; this.rh = hi & 0xFFF; break;
-      case 0x53: this.px = (lo & 3) === 0 ? 0 : -1; break;
+      case 0x50: {
+        this.blt.bp = hi & 0x3FFF;
+        this.blt.bw = (hi >>> 16) & 0x3F;
+        this.blt.psm = (hi >>> 24) & 0x3F;
+        break;
+      }
+      case 0x51: {
+        this.blt.x = (hi >>> 0) & 0x7FF;
+        this.blt.y = (hi >>> 16) & 0x7FF;
+        break;
+      }
+      case 0x52: {
+        this.blt.w = lo & 0xFFF;
+        this.blt.h = hi & 0xFFF;
+        break;
+      }
+      case 0x53: {
+        this.blt.dir = lo & 3;
+        this.blt.active = (this.blt.dir === 0);
+        this.blt.pxIdx = 0;
+        if (this.blt.dir === 2) this.hostToLocalStart();
+        break;
+      }
+      case 0x60:
+      case 0x61:
+        break;
+      case 0x70: this.test = lo & 0xFFFF; break;
+      case 0x71: this.test2 = lo; break;
+      case 0x72:
+        this.fbp = lo & 0x3FFF;
+        this.fbw = (lo >>> 16) & 0x3F;
+        this.fbh = (hi & 0x3F);
+        break;
+      case 0x73:
+        break;
     }
   },
 
   image(words) {
     const t = this.blt;
-    if (!t || t.psm !== 0 || this.px < 0) return;
+    if (t.dir !== 2 || !t.active) return;
     for (const w of words) {
-      if (this.px >= this.rw * this.rh) return;
-      const x = this.dx + this.px % this.rw, y = this.dy + (this.px / this.rw | 0);
-      this.vram[(t.bp * 64 + y * t.bw * 64 + x) & 0xFFFFF] = w;
-      this.px++;
+      if (t.pxIdx >= t.w * t.h) { t.active = false; return; }
+      const x = t.x + (t.pxIdx % t.w);
+      const y = t.y + Math.floor(t.pxIdx / t.w);
+      this.vramWritePixel(t.bp, t.bw, t.psm, x, y, w);
+      t.pxIdx++;
     }
   },
 
-  // [A] sampleTex con soporte CLUT PSM4/PSM8 y PSMCT16
-  sampleTex(u, v) {
-    const x = Math.floor(u) & (this.texW - 1);
-    const y = Math.floor(v) & (this.texH - 1);
-    const tbp = this.tex0.tbp, tbw = this.tex0.tbw;
-    const psm = this.texPSM;
+  hostToLocalStart() {
+    const t = this.blt;
+    if (t.dir !== 2) return;
+    t.active = true;
+    t.pxIdx = 0;
+  },
 
-    if (psm === 0) { // PSMCT32
-      const raw = this.vram[(tbp * 64 + y * tbw * 64 + x) & 0xFFFFF];
+  vramAddr(tbp, tbw, psm, x, y) {
+    const base = tbp * 64;
+    const rowBase = base + y * tbw * 64;
+    if (psm === 0) return (rowBase + x) & 0xFFFFF;
+    if (psm === 1) return (rowBase + (x >> 1)) & 0xFFFFF;
+    if (psm === 2 || psm === 19) return (rowBase + (x >> 2)) & 0xFFFFF;
+    if (psm === 3 || psm === 20) return (rowBase + (x >> 3)) & 0xFFFFF;
+    return (rowBase + x) & 0xFFFFF;
+  },
+
+  vramReadPixel(tbp, tbw, psm, x, y) {
+    const addr = this.vramAddr(tbp, tbw, psm, x, y);
+    if (psm === 0) return this.vram[addr];
+    if (psm === 1) {
+      const w = this.vram[addr];
+      return (x & 1) ? (w >>> 16) : (w & 0xFFFF);
+    }
+    if (psm === 2 || psm === 19) {
+      const w = this.vram[addr];
+      return (w >>> ((x & 3) * 8)) & 0xFF;
+    }
+    if (psm === 3 || psm === 20) {
+      const w = this.vram[addr];
+      return (w >>> ((x & 7) * 4)) & 0xF;
+    }
+    return 0;
+  },
+
+  vramWritePixel(tbp, tbw, psm, x, y, val) {
+    const addr = this.vramAddr(tbp, tbw, psm, x, y);
+    if (psm === 0) { this.vram[addr] = val >>> 0; return; }
+    if (psm === 1) {
+      const cur = this.vram[addr];
+      const v = (x & 1) ? ((cur & 0x0000FFFF) | ((val & 0xFFFF) << 16)) : ((cur & 0xFFFF0000) | (val & 0xFFFF));
+      this.vram[addr] = v >>> 0;
+      return;
+    }
+    if (psm === 2 || psm === 19) {
+      const cur = this.vram[addr];
+      const shift = (x & 3) * 8;
+      const mask = ~(0xFF << shift);
+      this.vram[addr] = ((cur & mask) | ((val & 0xFF) << shift)) >>> 0;
+      return;
+    }
+    if (psm === 3 || psm === 20) {
+      const cur = this.vram[addr];
+      const shift = (x & 7) * 4;
+      const mask = ~(0xF << shift);
+      this.vram[addr] = ((cur & mask) | ((val & 0xF) << shift)) >>> 0;
+      return;
+    }
+  },
+
+  sampleTex(u, v) {
+    if (!this.texReady || !this.tex0) return 0xFF000000;
+    const psm = this.texPSM;
+    const tbp = this.tex0.tbp, tbw = this.tex0.tbw;
+    if (this.tex1 && this.tex1.mmag === 1) {
+      const u0 = Math.floor(u), v0 = Math.floor(v);
+      const fu = u - u0, fv = v - v0;
+      const c00 = this.sampleTexRaw(tbp, tbw, psm, u0 & (this.texW - 1), v0 & (this.texH - 1));
+      const c10 = this.sampleTexRaw(tbp, tbw, psm, (u0 + 1) & (this.texW - 1), v0 & (this.texH - 1));
+      const c01 = this.sampleTexRaw(tbp, tbw, psm, u0 & (this.texW - 1), (v0 + 1) & (this.texH - 1));
+      const c11 = this.sampleTexRaw(tbp, tbw, psm, (u0 + 1) & (this.texW - 1), (v0 + 1) & (this.texH - 1));
+      return this.bilinear(c00, c10, c01, c11, fu, fv);
+    }
+    return this.sampleTexRaw(tbp, tbw, psm, u & (this.texW - 1), v & (this.texH - 1));
+  },
+
+  sampleTexRaw(tbp, tbw, psm, x, y) {
+    if (psm === 0) {
+      const raw = this.vram[this.vramAddr(tbp, tbw, psm, x, y)];
       return (raw | 0xFF000000) >>> 0;
     }
-    if (psm === 1) { // PSMCT16
-      const addr = (tbp * 64 + y * tbw * 64 + x) & 0xFFFFF;
-      const w = this.vram[addr >> 1];
-      const h = (addr & 1) ? (w >>> 16) : (w & 0xFFFF);
+    if (psm === 1) {
+      const h = this.vramReadPixel(tbp, tbw, psm, x, y);
       const r = (h & 0x1F) << 3;
       const g = ((h >>> 5) & 0x1F) << 3;
       const b = ((h >>> 10) & 0x1F) << 3;
-      return (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+      return (0x80000000 | (b << 16) | (g << 8) | r) >>> 0;
     }
-    if (psm === 2 || psm === 19) { // PSMT8 / PSMT8H
-      const addr = (tbp * 64 + y * tbw * 64 + (x >> 2)) & 0xFFFFF;
-      const w = this.vram[addr];
-      const byte = (w >>> ((x & 3) * 8)) & 0xFF;
+    if (psm === 2 || psm === 19) {
+      const idx = this.vramReadPixel(tbp, tbw, psm, x, y);
       if (this.clut) {
-        const caddr = (this.clut.cbp * 64 + byte) & 0xFFFFF;
-        return ((this.vram[caddr] | 0xFF000000) >>> 0);
+        const caddr = (this.clut.cbp * 64 + idx) & 0xFFFFF;
+        return (this.vram[caddr] | 0xFF000000) >>> 0;
       }
-      return (0xFF000000 | (byte << 16) | (byte << 8) | byte) >>> 0;
+      return (0xFF000000 | (idx << 16) | (idx << 8) | idx) >>> 0;
     }
-    if (psm === 3 || psm === 20) { // PSMT4 / PSMT4HL
-      const addr = (tbp * 64 + y * tbw * 64 + (x >> 3)) & 0xFFFFF;
-      const w = this.vram[addr];
-      const nib = (w >>> ((x & 7) * 4)) & 0xF;
+    if (psm === 3 || psm === 20) {
+      const idx = this.vramReadPixel(tbp, tbw, psm, x, y);
       if (this.clut) {
-        const caddr = (this.clut.cbp * 64 + nib) & 0xFFFFF;
-        return ((this.vram[caddr] | 0xFF000000) >>> 0);
+        const caddr = (this.clut.cbp * 64 + idx) & 0xFFFFF;
+        return (this.vram[caddr] | 0xFF000000) >>> 0;
       }
-      const g = nib * 17;
+      const g = idx * 17;
       return (0xFF000000 | (g << 16) | (g << 8) | g) >>> 0;
     }
-    // Fallback
-    return this.vram[(tbp * 64 + y * tbw * 64 + x) & 0xFFFFF] | 0xFF000000;
+    return 0xFF000000;
   },
 
-  // [A] pushVertex con offset en fixed point 12.4
+  bilinear(c00, c10, c01, c11, fu, fv) {
+    const r00 = c00 & 0xFF, g00 = (c00 >>> 8) & 0xFF, b00 = (c00 >>> 16) & 0xFF, a00 = (c00 >>> 24) & 0xFF;
+    const r10 = c10 & 0xFF, g10 = (c10 >>> 8) & 0xFF, b10 = (c10 >>> 16) & 0xFF, a10 = (c10 >>> 24) & 0xFF;
+    const r01 = c01 & 0xFF, g01 = (c01 >>> 8) & 0xFF, b01 = (c01 >>> 16) & 0xFF, a01 = (c01 >>> 24) & 0xFF;
+    const r11 = c11 & 0xFF, g11 = (c11 >>> 8) & 0xFF, b11 = (c11 >>> 16) & 0xFF, a11 = (c11 >>> 24) & 0xFF;
+    const w00 = (1 - fu) * (1 - fv), w10 = fu * (1 - fv), w01 = (1 - fu) * fv, w11 = fu * fv;
+    const r = (r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11) | 0;
+    const g = (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) | 0;
+    const b = (b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) | 0;
+    const a = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11) | 0;
+    return ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+  },
+
   pushVertex(rawX, rawY) {
     const x = (rawX - this.offsetX) >> 4;
     const y = (rawY - this.offsetY) >> 4;
     const q = this.queue, p = this.primType;
-    q.push({ x, y, u: this.curUV[0], v: this.curUV[1], color: this.curColor });
+    q.push({ x, y, u: this.curUV[0], v: this.curUV[1], color: this.curColor.slice(0, 3) });
     if (p === 6 && q.length === 2) { this.drawSprite(q[0], q[1]); q.length = 0; }
     else if (p >= 3 && p <= 5 && q.length === 3) {
       this.drawTriangle(q[0], q[1], q[2]);
@@ -259,31 +369,22 @@ const GS = {
     this.frameReady = true;
   },
 
-  flushPacket() {
-    this.queue.length = 0;
-    this.vtxCount = 0;
-  },
-
-  // [A] fillTriangle con scissor + alpha test
   fillTriangle(a, b, c) {
     const x1 = a.x, y1 = a.y, x2 = b.x, y2 = b.y, x3 = c.x, y3 = c.y;
     const useTex = this.tme && this.tex0 && this.texReady;
     const useGouraud = this.iip === 1;
     const fb = this.framebuffer, W = this.width, H = this.height;
-
     const minX = Math.max(this.scissorX1, Math.min(x1, x2, x3) | 0);
     const maxX = Math.min(this.scissorX2, Math.max(x1, x2, x3) | 0, W - 1);
     const minY = Math.max(this.scissorY1, Math.min(y1, y2, y3) | 0);
     const maxY = Math.min(this.scissorY2, Math.max(y1, y2, y3) | 0, H - 1);
-
     const area = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1);
-    if (area === 0) { if (this.log) this.log('  área=0, no se dibuja'); return; }
+    if (area === 0) return;
     const sign = area > 0 ? 1 : -1;
     const colA = a.color, colB = b.color, colC = c.color;
     const doTest = (this.test & 1) !== 0;
+    const blend = (this.alpha & 1) !== 0;
     let drawn = 0;
-    let redsDrawn = 0, whitesDrawn = 0;
-
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const w0 = ((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)) * sign;
@@ -298,8 +399,6 @@ const GS = {
             const v = a.v * l0 + b.v * l1 + c.v * l2;
             const tx = this.sampleTex(u, v);
             r = tx & 0xFF; g = (tx >>> 8) & 0xFF; bl = (tx >>> 16) & 0xFF; al = (tx >>> 24) & 0xFF;
-            if (r > 200 && g < 50 && bl < 50) redsDrawn++;
-            else if (r > 200 && g > 200 && bl > 200) whitesDrawn++;
           } else if (useGouraud) {
             r = (colA[0] * l0 + colB[0] * l1 + colC[0] * l2) | 0;
             g = (colA[1] * l0 + colB[1] * l1 + colC[1] * l2) | 0;
@@ -308,15 +407,21 @@ const GS = {
             r = colA[0]; g = colA[1]; bl = colA[2];
           }
           if (doTest && al < 0x20) continue;
-          fb[y * W + x] = (al << 24) | (bl << 16) | (g << 8) | r;
+          const dstIdx = y * W + x;
+          if (blend) {
+            const dst = fb[dstIdx];
+            const dr = dst & 0xFF, dg = (dst >>> 8) & 0xFF, db = (dst >>> 16) & 0xFF;
+            const sa = al / 128;
+            r = (r * sa + dr * (1 - sa)) | 0;
+            g = (g * sa + dg * (1 - sa)) | 0;
+            bl = (bl * sa + db * (1 - sa)) | 0;
+          }
+          fb[dstIdx] = (al << 24) | (bl << 16) | (g << 8) | r;
           drawn++;
         }
       }
     }
-    if (this.verbose && this.log) {
-      this.log('  píxeles dibujados: ' + drawn +
-        (useTex ? ' (' + redsDrawn + ' rojos, ' + whitesDrawn + ' blancos)' : ''));
-    }
+    if (this.verbose && this.log) this.log('  píxeles dibujados: ' + drawn);
   },
 
   fillSprite(x, y, w, h, a, b) {
@@ -347,20 +452,6 @@ const GS = {
   present() {
     if (!this.ctx) return;
     const fb = this.framebuffer;
-    if (this.verbose && this.log) {
-      let found = null;
-      for (let y = 0; y < this.height && !found; y++) {
-        for (let x = 0; x < this.width; x++) {
-          const v = fb[y * this.width + x];
-          if (v !== 0xFF000000) { found = { x, y, v }; break; }
-        }
-      }
-      if (found) {
-        this.log('present() pixel no negro en (' + found.x + ',' + found.y + ') = 0x' + found.v.toString(16));
-      } else {
-        this.log('present() framebuffer TODO NEGRO');
-      }
-    }
     const img = this.ctx.createImageData(this.width, this.height);
     const d = img.data;
     for (let i = 0, j = 0; i < fb.length; i++, j += 4) {
