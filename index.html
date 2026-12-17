@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 12.2: ELF sintético + debug</title>
+<title>Emulador de PS2 — Hito 12.2: ELF sintético + GS mejorado</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -399,26 +399,23 @@
     }
   }));
 
-  // === TEST ELF sintético — con DEBUG EXTENDIDO ===
+  // === TEST ELF sintético — con DEBUG y fix de padding XYZ2 ===
   $('testelf').addEventListener('click', () => guard(() => {
     log('=== TEST ELF: triángulo vía GS desde código MIPS ===');
     setupTest();
 
-    // Instrumentar GS.writeGif para contar calls
     let writeGifCalls = 0;
     const origWriteGif = GS.writeGif.bind(GS);
     GS.writeGif = function(off, v) {
       writeGifCalls++;
       return origWriteGif(off, v);
     };
-    // Instrumentar GS.reg para contar calls
     let regCalls = [];
     const origReg = GS.reg.bind(GS);
     GS.reg = function(r, lo, hi) {
       regCalls.push(r);
       return origReg(r, lo, hi);
     };
-    // Instrumentar GS.pushVertex
     let pushVertexCalls = 0;
     const origPushVertex = GS.pushVertex.bind(GS);
     GS.pushVertex = function(rawX, rawY) {
@@ -426,10 +423,7 @@
       return origPushVertex(rawX, rawY);
     };
 
-    // Info de region()
     log('  region(0x10006000) = ' + JSON.stringify(cpu.region(0x10006000)));
-    log('  region(0x12001000) = ' + JSON.stringify(cpu.region(0x12001000)));
-    log('  region(0x12000080) = ' + JSON.stringify(cpu.region(0x12000080)));
 
     let pc = 0x00100000;
     const dv = cpu.dv;
@@ -466,7 +460,7 @@
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
-    // RGBAQ data (reg 1)
+    // RGBAQ data (reg 1): R=255, G=0, B=0, A=128
     loadImm(9, 0x800000FF); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
@@ -478,12 +472,21 @@
     loadImm(9, 0x00000005); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
-    // 3 vértices XYZ2
+    // 3 vértices XYZ2 — 4 words cada uno (X|Y, Z, pad, pad)
+    // v1 = (100, 100) → X|Y = 0x06400640
     loadImm(9, 0x06400640); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    // v2 = (300, 100) → X|Y = 0x064012C0
     loadImm(9, 0x064012C0); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    // v3 = (200, 300) → X|Y = 0x12C00C80
     loadImm(9, 0x12C00C80); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
     // Exit
@@ -493,9 +496,9 @@
 
     cpu.pc = 0x00100000;
     cpu.npc = 0x00100004;
-    log('  Código MIPS escrito en 0x100000. Ejecutando 500 pasos...');
+    log('  Código MIPS escrito en 0x100000. Ejecutando 1000 pasos...');
     try {
-      for (let i = 0; i < 500 && !cpu.halted; i++) cpu.step();
+      for (let i = 0; i < 1000 && !cpu.halted; i++) cpu.step();
       log('  --- RESULTADO ---');
       log('  writeGifCalls = ' + writeGifCalls);
       log('  regCalls = ' + JSON.stringify(regCalls));
