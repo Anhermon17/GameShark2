@@ -368,8 +368,8 @@
     dv.setUint32(12, Number((tagHi >> 32n) & 0xFFFFFFFFn), true);
     dv.setUint32(16, 0x06, true);
     dv.setUint32(20, 0, true); dv.setUint32(24, 0, true); dv.setUint32(28, 0, true);
-    dv.setUint32(32, 0x80FF0000 | 0xFF, true);
-    dv.setUint32(36, 0, true); dv.setUint32(40, 0, true); dv.setUint32(44, 0, true);
+    dv.setUint32(32, 0xFF, true);
+    dv.setUint32(36, 0, true); dv.setUint32(40, 0xFF, true); dv.setUint32(44, 0x80, true);
     VU1.vi[1] = 0;
     const xgkick = (0x40 << 25) | (1 << 11) | 0x6FC;
     VU1.loadMicro([[xgkick, 0x40000000]]);
@@ -461,10 +461,10 @@
     loadImm(9, 0x00000000); swr(9, 10);
 
     // RGBAQ data (reg 1): R=255, G=0, B=0, A=128
-    loadImm(9, 0x800000FF); swr(9, 10);
+    loadImm(9, 0x000000FF); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
+    loadImm(9, 0x00000080); swr(9, 10);
 
     // --- Tag 2: XYZ2 (3 vértices) ---
     loadImm(9, 0x00008003); swr(9, 10);
@@ -473,19 +473,19 @@
     loadImm(9, 0x00000000); swr(9, 10);
 
     // 3 vértices XYZ2 — 4 words cada uno (X|Y, Z, pad, pad)
-    // v1 = (100, 100) → X|Y = 0x06400640
-    loadImm(9, 0x06400640); swr(9, 10);
+    // v1 = (100, 100) → X=0x0640, Y=0x0640
+    loadImm(9, 0x00000640); swr(9, 10);  // X
+    loadImm(9, 0x00000640); swr(9, 10);  // Y
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
+    // v2 = (300, 100) → X=0x12C0, Y=0x0640
+    loadImm(9, 0x000012C0); swr(9, 10);  // X
+    loadImm(9, 0x00000640); swr(9, 10);  // Y
     loadImm(9, 0x00000000); swr(9, 10);
-    // v2 = (300, 100) → X|Y = 0x064012C0
-    loadImm(9, 0x064012C0); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    // v3 = (200, 300) → X|Y = 0x12C00C80
-    loadImm(9, 0x12C00C80); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
+    // v3 = (200, 300) → X=0x0C80, Y=0x12C0
+    loadImm(9, 0x00000C80); swr(9, 10);  // X
+    loadImm(9, 0x000012C0); swr(9, 10);  // Y
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
