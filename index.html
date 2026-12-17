@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 12.2: ELF sintético + GS mejorado</title>
+<title>Emulador de PS2 — Hito 12.2: ELF sintético + debug</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -399,10 +399,37 @@
     }
   }));
 
-  // === TEST ELF sintético — apunta al GIF FIFO real (0x10006000) ===
+  // === TEST ELF sintético — con DEBUG EXTENDIDO ===
   $('testelf').addEventListener('click', () => guard(() => {
     log('=== TEST ELF: triángulo vía GS desde código MIPS ===');
     setupTest();
+
+    // Instrumentar GS.writeGif para contar calls
+    let writeGifCalls = 0;
+    const origWriteGif = GS.writeGif.bind(GS);
+    GS.writeGif = function(off, v) {
+      writeGifCalls++;
+      return origWriteGif(off, v);
+    };
+    // Instrumentar GS.reg para contar calls
+    let regCalls = [];
+    const origReg = GS.reg.bind(GS);
+    GS.reg = function(r, lo, hi) {
+      regCalls.push(r);
+      return origReg(r, lo, hi);
+    };
+    // Instrumentar GS.pushVertex
+    let pushVertexCalls = 0;
+    const origPushVertex = GS.pushVertex.bind(GS);
+    GS.pushVertex = function(rawX, rawY) {
+      pushVertexCalls++;
+      return origPushVertex(rawX, rawY);
+    };
+
+    // Info de region()
+    log('  region(0x10006000) = ' + JSON.stringify(cpu.region(0x10006000)));
+    log('  region(0x12001000) = ' + JSON.stringify(cpu.region(0x12001000)));
+    log('  region(0x12000080) = ' + JSON.stringify(cpu.region(0x12000080)));
 
     let pc = 0x00100000;
     const dv = cpu.dv;
@@ -415,72 +442,71 @@
     const sw = (rt, off, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | (off & 0xFFFF));
     const swr = (rt, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | 0);
 
-    // Configurar GS vía PRIV (0x12001000 + offset)
+    // Configurar GS vía PRIV
     loadImm(8, 0x12001000);
-    loadImm(9, 0x00000600);
-    sw(9, 0x00, 8);
-    loadImm(9, 0x00000000);
-    sw(9, 0x40, 8);
-    loadImm(9, 0x00000000);
-    sw(9, 0xE0, 8);
-    loadImm(9, 0x00000000);
-    sw(9, 0x70, 8);
-    loadImm(9, 0x00000000);
-    sw(9, 0x80, 8);
-    loadImm(9, 0x00000000);
-    sw(9, 0x100, 8);
+    loadImm(9, 0x00000600); sw(9, 0x00, 8);
+    loadImm(9, 0x00000000); sw(9, 0x40, 8);
+    loadImm(9, 0x00000000); sw(9, 0xE0, 8);
+    loadImm(9, 0x00000000); sw(9, 0x70, 8);
+    loadImm(9, 0x00000000); sw(9, 0x80, 8);
+    loadImm(9, 0x00000000); sw(9, 0x100, 8);
 
-    // Dibujar vía GIF FIFO real: 0x10006000 (GIF_DATA)
+    // GIF FIFO real
     loadImm(10, 0x10006000);
 
     // --- Tag 1: PRIM + RGBAQ ---
-    // lo = 0x2001800000008001, hi = 0x0000000000000010
     loadImm(9, 0x00008001); swr(9, 10);
     loadImm(9, 0x20018000); swr(9, 10);
     loadImm(9, 0x00000010); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
-    // PRIM data (reg 0): PRIM = 3 (triangle)
+    // PRIM data (reg 0)
     loadImm(9, 0x00000003); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
-    // RGBAQ data (reg 1): R=255, G=0, B=0, A=128
+    // RGBAQ data (reg 1)
     loadImm(9, 0x800000FF); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
     // --- Tag 2: XYZ2 (3 vértices) ---
-    // lo = 0x1001800000008003, hi = 0x0000000000000005
     loadImm(9, 0x00008003); swr(9, 10);
     loadImm(9, 0x10018000); swr(9, 10);
     loadImm(9, 0x00000005); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
-    // 3 vértices XYZ2 (coordenadas en 12.4 fixed point)
-    // v1 = (100, 100) → 0x06400640
+    // 3 vértices XYZ2
     loadImm(9, 0x06400640); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-    // v2 = (300, 100) → 0x064012C0
     loadImm(9, 0x064012C0); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-    // v3 = (200, 300) → 0x12C00C80
     loadImm(9, 0x12C00C80); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
 
     // Exit
-    emit(0x24040000);        // li a0, 0
-    emit(0x24030004);        // li v1, 4
-    emit(0x0000000C);        // syscall
+    emit(0x24040000);
+    emit(0x24030004);
+    emit(0x0000000C);
 
     cpu.pc = 0x00100000;
     cpu.npc = 0x00100004;
-    log('  ELF sintético cargado. Ejecutando 500 pasos...');
+    log('  Código MIPS escrito en 0x100000. Ejecutando 500 pasos...');
     try {
       for (let i = 0; i < 500 && !cpu.halted; i++) cpu.step();
-      log('  Ejecución terminada. GS.frameReady=' + GS.frameReady + ' gifDone=' + GS.gifDone);
+      log('  --- RESULTADO ---');
+      log('  writeGifCalls = ' + writeGifCalls);
+      log('  regCalls = ' + JSON.stringify(regCalls));
+      log('  pushVertexCalls = ' + pushVertexCalls);
+      log('  GS.primType = ' + GS.primType);
+      log('  GS.queue.length = ' + GS.queue.length);
+      log('  GS.gifDone = ' + GS.gifDone);
+      log('  GS.frameReady = ' + GS.frameReady);
+      log('  GS.curColor = ' + JSON.stringify(GS.curColor));
+      log('  GS.gif = ' + (GS.gif ? JSON.stringify(GS.gif) : 'null'));
+      log('  GS.qw.length = ' + GS.qw.length);
       GS.present();
     } catch (e) {
       log('  ERROR ejecutando: ' + e.message);
