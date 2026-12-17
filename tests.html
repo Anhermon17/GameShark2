@@ -50,5 +50,11 @@ check('LQC2 + SQC2', () => {
   run(((0x3E << 26) | (RS << 21) | (5 << 16) | 16) >>> 0);
   return [[0,4,8,12].map((o) => cpu.read32(0x200010 + o)), [11,22,33,44]];
 });
+// teq v1, zero, 7 (la instrucción de BOOT.ELF)
+const teq = (v1) => { cpu.reset(0x100000); cpu.set(3, v1); run(0x006001F4); return cpu.pc; };
+check('TEQ sin trampa', () => [[teq(5)], [0x100004]]);
+check('TEQ división por cero', () => {
+  try { teq(0); return [[0], [1]]; } catch (e) { return [[/cero/.test(e.message) ? 1 : 0], [1]]; }
+});
 out.textContent += '\n' + ok + ' de ' + total + ' correctas';
 </script>
