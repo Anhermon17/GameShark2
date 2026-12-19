@@ -91,6 +91,9 @@ function createKernel(cpu, log) {
       cpu.gpr.fill(0);
       cpu.set(29, (t.stack + t.size) >>> 0);
       cpu.set(28, t.gp >>> 0);
+      // al volver de la función del hilo se ejecuta ExitThread
+      cpu.write32(0x80000310, 0x24030023); cpu.write32(0x80000314, 0x0000000C); cpu.write32(0x80000318, 0);
+      cpu.set(31, 0x80000310 | 0);
       cpu.hi = 0; cpu.lo = 0;
     } else {
       cpu.pc = t.ctx.pc; cpu.npc = t.ctx.npc; cpu.hi = t.ctx.hi; cpu.lo = t.ctx.lo;
@@ -332,6 +335,8 @@ function createKernel(cpu, log) {
       const entry = arg(0) >>> 0, gp = arg(1), argc = arg(2), argv = arg(3);
       cpu.pc = entry; cpu.npc = (entry + 4) >>> 0;
       cpu.set(28, gp); cpu.set(4, argc); cpu.set(5, argv);
+      cpu.write32(0x80000320, 0x24030004); cpu.write32(0x80000324, 0x0000000C); cpu.write32(0x80000328, 0);
+      cpu.set(31, 0x80000320 | 0); // si main termina, se llama a Exit
     },
     0x10: () => { k.nextId++; ret(k.nextId - 1); },
     0x11: () => ret(0),
@@ -537,7 +542,17 @@ function createKernel(cpu, log) {
       if (k.onVSync) k.onVSync(k.vsync);
       wakeByVSync();
     },
-    0x74: () => {},
+    0x74: () => { // SetSyscall(n, dirección)
+      userSys[cpu.get(4)] = cpu.get(5) >>> 0;
+      // trampolín de regreso: li v1,0x7FFF; syscall
+      cpu.write32(0x80000300, 0x24037FFF); cpu.write32(0x80000304, 0x0000000C); cpu.write32(0x80000308, 0);
+    },
+    0x4A: () => { k.osd = cpu.read32(cpu.get(4)); }, // SetOsdConfigParam
+    0x4B: () => cpu.write32(cpu.get(4), k.osd ?? 0x34010), // GetOsdConfigParam (español)
+    0x7A: () => { // SifGetReg: el registro 4 indica que el IOP ya arrancó
+      const r = cpu.get(4); cpu.set(2, r === 4 ? 0x60000 : (k.sifRegs?.[r] | 0));
+    },
+    0x5B: () => cpu.set(2, userSys[cpu.get(4)] | 0), // GetEntryAddress
     0x75: () => ret(0),
     0x76: () => ret(0),
     0x77: () => {
@@ -553,11 +568,20 @@ function createKernel(cpu, log) {
     0x7F: () => ret(RAM_SIZE),
   };
 
+  // Syscalls instaladas por el propio programa
+  const userSys = {}, userRet = [];
+  const jump = (c, a) => { c.pc = a >>> 0; c.npc = (a + 4) >>> 0; };
   function handler(c) {
+    if (c.get(3) === 0x7FFF) { const r = userRet.pop(); c.set(31, r.ra); return jump(c, r.pc); }
     let n = c.get(3), irq = false;
     if (n < 0) { n = -n; irq = true; }
     const name = (SYSCALL_NAMES[n] || '?') + (irq ? ' (i)' : '');
     const f = H[n];
+    if (!f && userSys[n]) { // el HLE tiene prioridad sobre el código instalado
+      userRet.push({ pc: c.pc, ra: c.get(31) });
+      c.set(31, 0x80000300 | 0);
+      return jump(c, userSys[n]);
+    }
     if (!f) throw new Error('Syscall sin implementar: 0x' + n.toString(16) + ' ' + name);
     f();
     if ((k.nsys = (k.nsys | 0) + 1) <= 200) {
@@ -576,7 +600,7 @@ function createKernel(cpu, log) {
         vif0Stat: 0, vif1Stat: 0, gifStat: 0,
         sifMscom: 0, sifSmcom: 0, sifMsflg: 0, sifSmflg: 0, sifCtrl: 0, vsync: 0,
       });
-      k.semas.clear(); k.threads.clear(); k.sifDma.clear();
+      k.semas.clear(); k.threads.clear(); k.sifDma.clear(); userRet.length = 0; for (const n in userSys) delete userSys[n];
       k.timers.forEach((t) => { t.count = 0; });
       k.dmacCh.forEach((c) => {
         c.chcr = 0; c.madr = 0; c.qwc = 0; c.tadr = 0; c.asr0 = 0; c.asr1 = 0;
