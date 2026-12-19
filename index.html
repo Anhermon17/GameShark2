@@ -223,6 +223,7 @@
       running = false;
       cpu.halted = true;
     }
+    if (GS.frameReady) { GS.present(); GS.frameReady = false; } // mostrar también si el programa termina antes del VSync
     show();
     if (!cpu.halted && running) setTimeout(runFrame, 0);
     else {
