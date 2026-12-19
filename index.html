@@ -84,6 +84,7 @@
 <script src="kernel_v12.js"></script>
 <script src="gs.js"></script>
 <script src="hardware.js"></script>
+<script src="iop_hle.js"></script>
 <script>
   const cpu = new R5900();
   const $ = (id) => document.getElementById(id);
@@ -98,7 +99,7 @@
   };
 
   const kernel = createKernel(cpu, log);
-  cpu.syscall = kernel.handler;
+  cpu.syscall = attachIOP(cpu, kernel, log);
   VU0.init(false, log);
   VU1.init(true, log);
   GS.init($('canvas'), log);
