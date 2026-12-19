@@ -96,13 +96,18 @@
   P.special2 = function (ins, pc, rd, sh, a, b) {
     const fn = ins & 63, rs = (ins >>> 21) & 31, rt = (ins >>> 16) & 31;
     const group = GROUPS[fn], shift = SHIFTS[fn];
-    if (group || shift) {
+    if ((group || shift) && !(fn === 0x09 && (sh === 8 || sh === 9))) {
       load(this, A, rs); load(this, B, rt);
       if (shift) { const [t, f] = shift; for (let i = 0; i < D[t].length; i++) D[t][i] = f(B[t][i], sh); }
       else if (group[sh]) group[sh](this);
       else return this.unimplemented(ins, pc);
       return store(this, rd);
     }
+    // PMFHL.LW/UW (sa 0/1), PMFHI, PMFLO
+    const q = fn === 0x30 && sh < 2 ? [this.lo, this.hi, this.lo1, this.hi1].map((v) => (sh ? v >> 31 : v))
+      : fn === 0x09 && sh === 8 ? [this.hi, this.hi >> 31, this.hi1, this.hi1 >> 31]
+      : fn === 0x09 && sh === 9 ? [this.lo, this.lo >> 31, this.lo1, this.lo1 >> 31] : null;
+    if (q) { if (rd) this.gpr.set(q, rd * 4); return; }
     switch (fn) {
       case 0x00: this.set(rd, mult(this, '', a, b, true)); break;
       case 0x01: this.set(rd, mult(this, '', a >>> 0, b >>> 0, true)); break;
@@ -142,6 +147,14 @@
     else if (rt === 0x18) this.sa = (a ^ ins) & 15;
     else if (rt === 0x19) this.sa = ((a ^ ins) & 7) << 1;
     else regimm.call(this, ins, pc, rt, a, tgt);
+  };
+
+  // ── DI / EI: bit 16 (EIE) del registro Status ──
+  const cop0 = P.cop0Op;
+  P.cop0Op = function (ins, pc, rs, rt, rd, sh) {
+    if (rs === 0x10 && (ins & 63) === 0x39) this.cop0[12] &= ~0x10000;
+    else if (rs === 0x10 && (ins & 63) === 0x38) this.cop0[12] |= 0x10000;
+    else cop0.call(this, ins, pc, rs, rt, rd, sh);
   };
 
   // ── 7. MFSA, MTSA, LQC2, SQC2 (antes caían en "no implementada") ──
