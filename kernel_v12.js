@@ -91,6 +91,7 @@ function createKernel(cpu, log) {
       cpu.gpr.fill(0);
       cpu.set(29, (t.stack + t.size) >>> 0);
       cpu.set(28, t.gp >>> 0);
+      cpu.set(4, t.arg | 0);
       // al volver de la función del hilo se ejecuta ExitThread
       cpu.write32(0x80000310, 0x24030023); cpu.write32(0x80000314, 0x0000000C); cpu.write32(0x80000318, 0);
       cpu.set(31, 0x80000310 | 0);
@@ -144,6 +145,7 @@ function createKernel(cpu, log) {
       if (w.semaId === semaId) {
         SCHED.waiting.delete(id);
         makeReady(id);
+        const wt = k.threads.get(id); if (wt?.ctx) { wt.ctx.gpr[8] = 0; wt.ctx.gpr[9] = 0; }
         return true;
       }
     }
@@ -353,7 +355,7 @@ function createKernel(cpu, log) {
       const p = arg(0), id = k.nextId++;
       const t = {
         id, func: uword(p + 4), stack: uword(p + 8), size: uword(p + 12),
-        gp: word(p + 0), prio: word(p + 20), status: TH.READY,
+        gp: word(p + 16), prio: word(p + 20), status: TH.READY,
         ctx: null, joinTarget: null,
       };
       k.threads.set(id, t);
@@ -370,6 +372,7 @@ function createKernel(cpu, log) {
     0x22: () => {
       const id = arg(0), t = k.threads.get(id);
       if (!t) return ret(-1);
+      t.arg = arg(1); // StartThread(id, args): llega al hilo en a0
       t.status = TH.READY;
       if (!SCHED.ready.includes(id)) SCHED.ready.push(id);
       ret(id);
@@ -433,6 +436,7 @@ function createKernel(cpu, log) {
       if (!t) return ret(0);
       t.status = TH.SLEEP;
       SCHED.sleeping.set(cur, { wakeAt: k.vsync + 1 });
+      saveCurrent(); // guardar el contexto ANTES de soltar el hilo actual
       SCHED.current = null;
       schedule();
     },
@@ -472,6 +476,7 @@ function createKernel(cpu, log) {
         if (ct) {
           ct.status = TH.WAIT;
           ct.joinTarget = id;
+          saveCurrent(); // guardar el contexto ANTES de soltar el hilo actual
           SCHED.current = null;
           schedule();
         }
@@ -520,6 +525,7 @@ function createKernel(cpu, log) {
         if (t) {
           t.status = TH.WAIT;
           SCHED.waiting.set(cur, { semaId: id });
+          saveCurrent(); // guardar el contexto ANTES de soltar el hilo actual
           SCHED.current = null;
           schedule();
         }
