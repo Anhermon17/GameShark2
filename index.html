@@ -44,6 +44,7 @@
     <button class="btn" id="testthreads" type="button">Threads</button>
     <button class="btn" id="testsema" type="button">Semáforo</button>
     <button class="btn primary" id="testelf" type="button">ELF sintético</button>
+  <button class="btn" id="padtoggle" type="button">Mando en pantalla</button>
     <label class="btn">ELF<input id="elf" type="file" hidden></label>
     <label class="btn">BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
@@ -85,6 +86,7 @@
 <script src="gs.js"></script>
 <script src="hardware.js"></script>
 <script src="iop_hle.js"></script>
+<script src="input.js"></script>
 <script>
   const cpu = new R5900();
   const $ = (id) => document.getElementById(id);
@@ -131,6 +133,8 @@
   }
 
   const kstate = kernel.state();
+  Input.attach({ log }); kstate.padProvider = Input.read;
+  $('padtoggle').addEventListener('click', () => Input.toggleOverlay());
   kstate.onVSync = () => {
     if (GS.frameReady) { GS.present(); GS.frameReady = false; }
   };
