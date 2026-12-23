@@ -54,7 +54,7 @@ function createKernel(cpu, log) {
     gsPmode: 0, gsBgcolor: 0, gsCsr: 0, gsImr: 0,
     vif0Stat: 0, vif1Stat: 0, gifStat: 0,
     sifMscom: 0, sifSmcom: 0, sifMsflg: 0, sifSmflg: 0, sifCtrl: 0,
-    vsync: 0, onVSync: null,
+    vsync: 0, onVSync: null, stepsPerVSync: 200000, nextVSync: 0, idle: false, idleTicks: 0, inIntr: false, vsFlag1: 0, vsFlag2: 0,
     sifDma: new Map(),
   };
 
@@ -128,7 +128,8 @@ function createKernel(cpu, log) {
     if (next !== null) {
       SCHED.ready = SCHED.ready.filter((id) => id !== next);
       loadThread(next);
-    }
+      k.idle = false; k.idleTicks = 0;
+    } else k.idle = true; // todos bloqueados: el tiempo avanza hasta el próximo VSync
   }
 
   function makeReady(id) {
@@ -340,8 +341,10 @@ function createKernel(cpu, log) {
       cpu.write32(0x80000320, 0x24030004); cpu.write32(0x80000324, 0x0000000C); cpu.write32(0x80000328, 0);
       cpu.set(31, 0x80000320 | 0); // si main termina, se llama a Exit
     },
-    0x10: () => { k.nextId++; ret(k.nextId - 1); },
-    0x11: () => ret(0),
+    0x10: () => { // AddIntcHandler(causa, función, siguiente, arg)
+      const id = k.nextId++; intc.push({ id, cause: arg(0), fn: arg(1) >>> 0, arg: arg(3), gp: cpu.get(28) }); ret(id);
+    },
+    0x11: () => { const i = intc.findIndex((h) => h.id === arg(1)); if (i >= 0) intc.splice(i, 1); ret(0); },
     0x12: () => { k.nextId++; ret(k.nextId - 1); },
     0x13: () => ret(0),
     0x14: () => { k.intrMask |= (1 << (arg(0) & 15)); ret(1); },
@@ -544,6 +547,7 @@ function createKernel(cpu, log) {
       if (typeof GS !== 'undefined') GS.imr = Number(k.imr & 0xFFFFFFFFn);
     },
     0x73: () => {
+      if (arg(0)) { k.vsFlag1 = arg(0) >>> 0; k.vsFlag2 = arg(1) >>> 0; return ret(0); } // SetVSyncFlag
       k.vsync++;
       if (k.onVSync) k.onVSync(k.vsync);
       wakeByVSync();
@@ -574,10 +578,43 @@ function createKernel(cpu, log) {
     0x7F: () => ret(RAM_SIZE),
   };
 
+  // ── VSync e interrupciones (INTC): los handlers del programa se ejecutan en una pila propia ──
+  const INT_STACK = 0x7F000, intc = [];
+  let intSaved = null, intQueue = [];
+  const snapshot = () => ({ pc: cpu.pc, npc: cpu.npc, gpr: cpu.gpr.slice(), fpr: cpu.fpr.slice(), hi: cpu.hi, lo: cpu.lo, hi1: cpu.hi1, lo1: cpu.lo1, sa: cpu.sa });
+  const restoreCtx = (c) => { cpu.pc = c.pc; cpu.npc = c.npc; cpu.gpr.set(c.gpr); cpu.fpr.set(c.fpr); cpu.hi = c.hi; cpu.lo = c.lo; cpu.hi1 = c.hi1; cpu.lo1 = c.lo1; cpu.sa = c.sa; };
+  function nextHandler() {
+    const h = intQueue.shift();
+    if (!h) return false;
+    cpu.write32(0x80000330, 0x24037FFE); cpu.write32(0x80000334, 0x0000000C); cpu.write32(0x80000338, 0);
+    cpu.set(29, INT_STACK); cpu.set(28, h.gp); cpu.set(4, h.cause); cpu.set(5, h.arg); cpu.set(6, intSaved.pc);
+    cpu.set(31, 0x80000330 | 0);
+    cpu.pc = h.fn; cpu.npc = (h.fn + 4) >>> 0;
+    return true;
+  }
+  function leaveHandler() { // el handler volvió por el trampolín
+    if (nextHandler()) return;
+    k.inIntr = false; restoreCtx(intSaved);
+    if (SCHED.ready.length) schedule();
+  }
+  function vsyncTick() {
+    k.vsync++;
+    if (k.vsFlag1) cpu.write32(k.vsFlag1, 1);
+    if (k.vsFlag2) cpu.write32(k.vsFlag2, k.vsync & 1);
+    if (typeof GS !== 'undefined') GS.csr |= 8; // VSINT
+    if (k.onVSync) k.onVSync(k.vsync);
+    wakeByVSync();
+    if (k.inIntr || !(cpu.cop0[12] & 0x10000)) return;
+    intQueue = intc.filter((h) => (h.cause === 2 || h.cause === 3) && (k.intrMask & (1 << h.cause)));
+    if (!intQueue.length) return;
+    k.inIntr = true; intSaved = snapshot(); nextHandler();
+  }
+
   // Syscalls instaladas por el propio programa
   const userSys = {}, userRet = [];
   const jump = (c, a) => { c.pc = a >>> 0; c.npc = (a + 4) >>> 0; };
   function handler(c) {
+    if (c.get(3) === 0x7FFE) return leaveHandler();
     if (c.get(3) === 0x7FFF) { const r = userRet.pop(); c.set(31, r.ra); return jump(c, r.pc); }
     let n = c.get(3), irq = false;
     if (n < 0) { n = -n; irq = true; }
@@ -606,7 +643,7 @@ function createKernel(cpu, log) {
         vif0Stat: 0, vif1Stat: 0, gifStat: 0,
         sifMscom: 0, sifSmcom: 0, sifMsflg: 0, sifSmflg: 0, sifCtrl: 0, vsync: 0,
       });
-      k.semas.clear(); k.threads.clear(); k.sifDma.clear(); userRet.length = 0; for (const n in userSys) delete userSys[n];
+      k.semas.clear(); k.threads.clear(); k.sifDma.clear(); userRet.length = 0; intc.length = 0; k.nextVSync = 0; k.idle = false; k.inIntr = false; k.vsFlag1 = k.vsFlag2 = 0; for (const n in userSys) delete userSys[n];
       k.timers.forEach((t) => { t.count = 0; });
       k.dmacCh.forEach((c) => {
         c.chcr = 0; c.madr = 0; c.qwc = 0; c.tadr = 0; c.asr0 = 0; c.asr1 = 0;
@@ -631,13 +668,20 @@ function createKernel(cpu, log) {
     run(maxSteps) {
       const start = cpu.steps;
       let sinceSwitch = 0;
+      if (!k.nextVSync) k.nextVSync = cpu.steps + k.stepsPerVSync;
       while (!cpu.halted && (cpu.steps - start) < maxSteps) {
+        if (k.idle && !k.inIntr) { // sin hilos listos: avanzar el tiempo hasta el próximo VSync
+          cpu.steps = Math.max(cpu.steps + 1, k.nextVSync); k.nextVSync = cpu.steps + k.stepsPerVSync;
+          vsyncTick();
+          if (k.inIntr) continue;
+          if (SCHED.ready.length) schedule();
+          else if (++k.idleTicks > 3000) { log('Interbloqueo: todos los hilos están bloqueados'); cpu.halted = true; }
+          continue;
+        }
         cpu.step();
         sinceSwitch++;
-        if (SCHED.ready.length > 0 && sinceSwitch >= SCHED.slice) {
-          schedule();
-          sinceSwitch = 0;
-        }
+        if (cpu.steps >= k.nextVSync) { k.nextVSync = cpu.steps + k.stepsPerVSync; vsyncTick(); }
+        if (SCHED.ready.length > 0 && !k.inIntr && sinceSwitch >= SCHED.slice) { schedule(); sinceSwitch = 0; }
       }
     },
   };
