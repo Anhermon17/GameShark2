@@ -54,7 +54,7 @@ function createKernel(cpu, log) {
     gsPmode: 0, gsBgcolor: 0, gsCsr: 0, gsImr: 0,
     vif0Stat: 0, vif1Stat: 0, gifStat: 0,
     sifMscom: 0, sifSmcom: 0, sifMsflg: 0, sifSmflg: 0, sifCtrl: 0,
-    vsync: 0, onVSync: null, stepsPerVSync: 200000, nextVSync: 0, idle: false, idleTicks: 0, inIntr: false, vsFlag1: 0, vsFlag2: 0,
+    vsync: 0, onVSync: null, stepsPerVSync: 200000, padProvider: null, nextVSync: 0, idle: false, idleTicks: 0, inIntr: false, vsFlag1: 0, vsFlag2: 0,
     sifDma: new Map(),
   };
 
@@ -602,6 +602,7 @@ function createKernel(cpu, log) {
     if (k.vsFlag1) cpu.write32(k.vsFlag1, 1);
     if (k.vsFlag2) cpu.write32(k.vsFlag2, k.vsync & 1);
     if (typeof GS !== 'undefined') GS.csr |= 8; // VSINT
+    if (k.padProvider) { const p = k.padProvider(); cpu.write32(0x400, k.vsync); cpu.write32(0x404, p.buttons); cpu.write32(0x408, p.axes); } // buzón del mando
     if (k.onVSync) k.onVSync(k.vsync);
     wakeByVSync();
     if (k.inIntr || !(cpu.cop0[12] & 0x10000)) return;
