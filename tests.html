@@ -2,7 +2,7 @@
 <html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Pruebas de CPU</title>
 <h1>Pruebas R5900</h1><pre id="out"></pre>
-<script src="r5900.js"></script><script src="vu_v12.js"></script><script src="ps2_mmi.js"></script>
+<script src="r5900.js"></script><script src="vu_v12.js"></script><script src="ps2_mmi.js"></script><script src="input.js"></script>
 <script>
 const RS = 8, RT = 9, RD = 10;
 const mmi = (fn, sa) => ((0x1C << 26) | (RS << 21) | (RT << 16) | (RD << 11) | (sa << 6) | fn) >>> 0;
@@ -55,6 +55,14 @@ const teq = (v1) => { cpu.reset(0x100000); cpu.set(3, v1); run(0x006001F4); retu
 check('TEQ sin trampa', () => [[teq(5)], [0x100004]]);
 check('TEQ división por cero', () => {
   try { teq(0); return [[0], [1]]; } catch (e) { return [[/cero/.test(e.message) ? 1 : 0], [1]]; }
+});
+// capa de entrada: teclado, botones en pantalla y mandos USB-C/Bluetooth
+check('Input: teclado', () => { Input.setKey('ArrowRight', true); Input.setKey('KeyZ', true); const b = Input.read().buttons; Input.setKey('ArrowRight', false); Input.setKey('KeyZ', false); return [[b], [0x4020]]; });
+check('Input: botón en pantalla', () => { Input.setVirtual('START', true); const b = Input.read().buttons; Input.setVirtual('START', false); return [[b], [8]]; });
+check('Input: mando externo', () => {
+  Input.getPads = () => [{ connected: true, buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: i === 0 || i === 12, value: 0 })), axes: [1, 0, -1, 0] }];
+  const r = Input.read(); Input.getPads = () => [];
+  return [[r.buttons, r.axes & 255, (r.axes >>> 16) & 255], [0x4010, 255, 1]];
 });
 out.textContent += '\n' + ok + ' de ' + total + ' correctas';
 </script>
