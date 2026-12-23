@@ -49,6 +49,7 @@ function attachIOP(cpu, kernel, log) {
     } else if (cid === CMD.CALL) {
       const sid = sids.get(client), fn = rd(pkt + 32), recv = rd(pkt + 40), size = rd(pkt + 44);
       once('c' + sid + ':' + fn, 'llamada ' + (NAMES[sid] || '0x' + hex(sid >>> 0)) + ' #' + fn);
+      if ((sid >>> 0) >= 0x80000100 && (sid >>> 0) <= 0x8000011F) once('p' + fn, 'mando #' + fn + ' envía: ' + Array.from({ length: 8 }, (_, i) => hex(rd(send + i * 4))).join(' '));
       const result = service(sid, fn, send);
       for (let i = 0; i < size && recv; i += 4) wr(recv + i, 0);
       if (recv && size >= 4) wr(recv, result);
