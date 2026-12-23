@@ -62,7 +62,7 @@ const GS = {
       case 0x10: this.smode1 = v; break;
       case 0x20: this.smode2 = v; break;
       case 0x30: this.srfsm = v; break;
-      case 0x40: this.csr = v; break;
+      case 0x40: this.csr &= ~(v & 0x1F); break; // se borra escribiendo 1
       case 0x60: this.siglbl = v; break;
       case 0x70: this.dispfb1 = v; this.dispfb = v & 0x1F; break;
       case 0x80: this.display1 = v; break;
