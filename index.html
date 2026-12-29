@@ -6,7 +6,7 @@
 <title>Emulador de PS2 — Hito 12.2: ELF sintético + GS mejorado</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
-  * { box-sizing: border-box; }
+    * { box-sizing: border-box; }
   body { margin:0; padding:16px 12px 48px; background:var(--bg); color:var(--text); font:14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .wrap { max-width: 1200px; margin: 0 auto; }
   h1 { font-size: clamp(1.3rem, 4vw, 2rem); font-weight: 300; margin: 0 0 4px; }
@@ -44,7 +44,7 @@
     <button class="btn" id="testthreads" type="button">Threads</button>
     <button class="btn" id="testsema" type="button">Semáforo</button>
     <button class="btn primary" id="testelf" type="button">ELF sintético</button>
-  <button class="btn" id="padtoggle" type="button">Mando en pantalla</button>
+    <button class="btn" id="padtoggle" type="button">Mando en pantalla</button>
     <label class="btn">ELF<input id="elf" type="file" hidden></label>
     <label class="btn">BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
@@ -218,21 +218,26 @@
   });
 
   let running = false;
+  let frameCount = 0;
   function runFrame() {
     if (!running) return;
     try {
-      kernel.run(50000);
+      const t0 = performance.now();
+      while (performance.now() - t0 < 12 && !cpu.halted) {
+        kernel.run(20000);
+      }
     } catch (e) {
       log('ERROR en ejecución: ' + e.message);
       running = false;
       cpu.halted = true;
     }
-    if (GS.frameReady) { GS.present(); GS.frameReady = false; } // mostrar también si el programa termina antes del VSync
-    show();
-    if (!cpu.halted && running) setTimeout(runFrame, 0);
+    if (GS.frameReady) { GS.present(); GS.frameReady = false; }
+    if ((frameCount++ % 6) === 0 || cpu.halted) show();
+    if (!cpu.halted && running) requestAnimationFrame(runFrame);
     else {
       running = false;
       $('run').textContent = 'Ejecutar';
+      show();
     }
   }
 
@@ -275,29 +280,24 @@
     log('=== TEST TEXTURA: triángulo con textura 8x8 ===');
     setupTest();
     GS.verbose = true;
-
     GS.tex0 = { tbp: 0, tbw: 1, psm: 0, tw: 3, th: 3 };
     GS.texPSM = 0;
     GS.texW = 8; GS.texH = 8;
     GS.texReady = true;
-
     for (let y = 0; y < 8; y++) {
       for (let x = 0; x < 8; x++) {
         const color = x < 4 ? 0xFF0000FF : 0xFFFFFFFF;
         GS.vram[(0 * 64 + y * 1 * 64 + x) & 0xFFFFF] = color;
       }
     }
-
     GS.primType = 3;
     GS.iip = 0;
     GS.tme = 1;
     GS.curColor = [255, 255, 255];
     GS.queue.length = 0;
-
     GS.pushVertex(100 << 4, 100 << 4); GS.curUV = [0, 0];
     GS.pushVertex(300 << 4, 100 << 4); GS.curUV = [8, 0];
     GS.pushVertex(200 << 4, 300 << 4); GS.curUV = [4, 8];
-
     GS.present();
     log('  Triángulo texturizado enviado.');
   }));
@@ -352,12 +352,7 @@
     const b = (0x20 << 25) | 1;
     const iadd = (0x40 << 25) | (1 << 11) | (2 << 16) | (5 << 6) | 0x30;
     VU1.vi[1] = 100; VU1.vi[2] = 1;
-    VU1.loadMicro([
-      [b, 0],
-      [iadd, 0],
-      [iadd, 0],
-      [iadd, 0x40000000],
-    ]);
+    VU1.loadMicro([[b, 0], [iadd, 0], [iadd, 0], [iadd, 0x40000000]]);
     VU1.run(0, 10);
     log('  VI[5] después de B = ' + VU1.vi[5] + ' (esperado 102)');
     log('  VU1.pc final = ' + VU1.pc + ' (esperado 4)');
@@ -406,44 +401,28 @@
     }
   }));
 
-  // === TEST ELF sintético — con DEBUG y fix de padding XYZ2 ===
   $('testelf').addEventListener('click', () => guard(() => {
     log('=== TEST ELF: triángulo vía GS desde código MIPS ===');
     setupTest();
-
     let writeGifCalls = 0;
     const origWriteGif = GS.writeGif.bind(GS);
-    GS.writeGif = function(off, v) {
-      writeGifCalls++;
-      return origWriteGif(off, v);
-    };
+    GS.writeGif = function(off, v) { writeGifCalls++; return origWriteGif(off, v); };
     let regCalls = [];
     const origReg = GS.reg.bind(GS);
-    GS.reg = function(r, lo, hi) {
-      regCalls.push(r);
-      return origReg(r, lo, hi);
-    };
+    GS.reg = function(r, lo, hi) { regCalls.push(r); return origReg(r, lo, hi); };
     let pushVertexCalls = 0;
     const origPushVertex = GS.pushVertex.bind(GS);
-    GS.pushVertex = function(rawX, rawY) {
-      pushVertexCalls++;
-      return origPushVertex(rawX, rawY);
-    };
-
+    GS.pushVertex = function(rawX, rawY) { pushVertexCalls++; return origPushVertex(rawX, rawY); };
     log('  region(0x10006000) = ' + JSON.stringify(cpu.region(0x10006000)));
-
     let pc = 0x00100000;
     const dv = cpu.dv;
     const emit = (ins) => { dv.setUint32(pc, ins, true); pc += 4; };
-
     const loadImm = (reg, imm) => {
       emit((0x0F << 26) | (reg << 16) | ((imm >>> 16) & 0xFFFF));
       emit((0x0D << 26) | (reg << 21) | (reg << 16) | (imm & 0xFFFF));
     };
     const sw = (rt, off, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | (off & 0xFFFF));
     const swr = (rt, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | 0);
-
-    // Configurar GS vía PRIV
     loadImm(8, 0x12001000);
     loadImm(9, 0x00000600); sw(9, 0x00, 8);
     loadImm(9, 0x00000000); sw(9, 0x40, 8);
@@ -451,56 +430,38 @@
     loadImm(9, 0x00000000); sw(9, 0x70, 8);
     loadImm(9, 0x00000000); sw(9, 0x80, 8);
     loadImm(9, 0x00000000); sw(9, 0x100, 8);
-
-    // GIF FIFO real
     loadImm(10, 0x10006000);
-
-    // --- Tag 1: PRIM + RGBAQ ---
     loadImm(9, 0x00008001); swr(9, 10);
     loadImm(9, 0x20018000); swr(9, 10);
     loadImm(9, 0x00000010); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-
-    // PRIM data (reg 0)
     loadImm(9, 0x00000003); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-
-    // RGBAQ data (reg 1): R=255, G=0, B=0, A=128
     loadImm(9, 0x000000FF); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000080); swr(9, 10);
-
-    // --- Tag 2: XYZ2 (3 vértices) ---
     loadImm(9, 0x00008003); swr(9, 10);
     loadImm(9, 0x10018000); swr(9, 10);
     loadImm(9, 0x00000005); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-
-    // 3 vértices XYZ2 — 4 words cada uno (X|Y, Z, pad, pad)
-    // v1 = (100, 100) → X=0x0640, Y=0x0640
-    loadImm(9, 0x00000640); swr(9, 10);  // X
-    loadImm(9, 0x00000640); swr(9, 10);  // Y
+    loadImm(9, 0x00000640); swr(9, 10);
+    loadImm(9, 0x00000640); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-    // v2 = (300, 100) → X=0x12C0, Y=0x0640
-    loadImm(9, 0x000012C0); swr(9, 10);  // X
-    loadImm(9, 0x00000640); swr(9, 10);  // Y
+    loadImm(9, 0x000012C0); swr(9, 10);
+    loadImm(9, 0x00000640); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-    // v3 = (200, 300) → X=0x0C80, Y=0x12C0
-    loadImm(9, 0x00000C80); swr(9, 10);  // X
-    loadImm(9, 0x000012C0); swr(9, 10);  // Y
+    loadImm(9, 0x00000C80); swr(9, 10);
+    loadImm(9, 0x000012C0); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
     loadImm(9, 0x00000000); swr(9, 10);
-
-    // Exit
     emit(0x24040000);
     emit(0x24030004);
     emit(0x0000000C);
-
     cpu.pc = 0x00100000;
     cpu.npc = 0x00100004;
     log('  Código MIPS escrito en 0x100000. Ejecutando 1000 pasos...');
@@ -520,6 +481,10 @@
       GS.present();
     } catch (e) {
       log('  ERROR ejecutando: ' + e.message);
+    } finally {
+      GS.writeGif = origWriteGif;
+      GS.reg = origReg;
+      GS.pushVertex = origPushVertex;
     }
   }));
 
