@@ -1,41 +1,39 @@
-// CDVD HLE v13 — ISO9660 + SYSTEM.CNF + arranque de juego PS2
-// Escrito desde cero. No incluye BIOS ni juegos.
+// cdvd.js — CDVD HLE v13.1 por streaming, sin cargar toda la ISO en RAM
+// Uso: await CDVD.loadISO(file, log); await CDVD.loadBootELF(cpu);
 const CDVD = (() => {
-  let iso = null;          // Uint8Array
-  let isoDv = null;
-  let sectorSize = 2048;   // ISO9660 normal. 2352 = bin/cue crudo
-  let files = new Map();   // "SYSTEM.CNF" -> {lba, size}
-  let bootPath = null;     // ej: "cdrom0:\\SLUS_123.45;1"
+  let file = null;
+  let sectorSize = 2048;
+  let files = new Map(); // "SYSTEM.CNF" -> {lba, size}
+  let cache = new Map(); // nombre -> Uint8Array, solo archivos ya leídos
+  let bootPath = null;
   let logFn = console.log;
-
   const SECTOR = 2048;
-
-  function log(m) { logFn(m); }
+  const log = (m) => logFn(m);
 
   function sectorOffset(lba) {
     if (sectorSize === 2048) return lba * 2048;
-    if (sectorSize === 2352) return lba * 2352 + 24; // Mode2 Form1
+    if (sectorSize === 2352) return lba * 2352 + 24;
     throw new Error('Tamaño de sector no soportado: ' + sectorSize);
   }
 
-  function readSector(lba, count = 1) {
-    if (!iso) throw new Error('CDVD: no hay ISO cargada');
+  async function readSectors(lba, count = 1) {
+    if (!file) throw new Error('CDVD: no hay ISO cargada');
     const out = new Uint8Array(count * SECTOR);
     for (let i = 0; i < count; i++) {
       const off = sectorOffset(lba + i);
-      if (off + SECTOR > iso.length) throw new Error('CDVD: lectura fuera de la ISO, LBA ' + (lba + i));
-      out.set(iso.subarray(off, off + SECTOR), i * SECTOR);
+      if (off + SECTOR > file.size) throw new Error('CDVD: lectura fuera de la ISO, LBA ' + (lba + i));
+      const buf = await file.slice(off, off + SECTOR).arrayBuffer();
+      out.set(new Uint8Array(buf), i * SECTOR);
     }
     return out;
   }
 
-  function parseDir(lba, size, prefix = '') {
-    const data = readSector(lba, Math.ceil(size / SECTOR));
+  async function parseDir(lba, size, prefix = '') {
+    const data = await readSectors(lba, Math.ceil(size / SECTOR));
     let pos = 0;
     while (pos < size) {
       const len = data[pos];
       if (len === 0) {
-        // Saltar al siguiente sector
         pos = (Math.floor(pos / SECTOR) + 1) * SECTOR;
         if (pos >= size) break;
         continue;
@@ -50,47 +48,78 @@ const CDVD = (() => {
       if (name !== '\x00' && name !== '\x01') {
         const clean = name.replace(/;1$/, '').toUpperCase();
         const full = prefix ? prefix + '/' + clean : clean;
-        if (flags & 2) {
-          parseDir(fileLba, fileSize, full);
-        } else {
-          files.set(full, { lba: fileLba, size: fileSize });
-        }
+        if (flags & 2) await parseDir(fileLba, fileSize, full);
+        else files.set(full, { lba: fileLba, size: fileSize });
       }
       pos += len;
     }
   }
 
-  function loadISO(buffer, logger) {
+  function normalize(path) {
+    return String(path)
+      .replace(/^cdrom0:\\/i, '')
+      .replace(/^cdrom0:/i, '')
+      .replace(/\\/g, '/')
+      .replace(/;1$/i, '')
+      .toUpperCase();
+  }
+
+  async function readFileAsync(path) {
+    const key = normalize(path);
+    if (cache.has(key)) return cache.get(key);
+    const f = files.get(key);
+    if (!f) return null;
+    log('[CDVD] leyendo ' + key + ' (' + (f.size / 1024).toFixed(0) + ' KB) por pedazos...');
+    const out = new Uint8Array(f.size);
+    const CHUNK_SECTORS = 256; // 512 KB por lectura, seguro en móvil
+    let doneSectors = 0;
+    const totalSectors = Math.ceil(f.size / SECTOR);
+    while (doneSectors < totalSectors) {
+      const n = Math.min(CHUNK_SECTORS, totalSectors - doneSectors);
+      const data = await readSectors(f.lba + doneSectors, n);
+      const bytes = Math.min(data.length, f.size - doneSectors * SECTOR);
+      out.set(data.subarray(0, bytes), doneSectors * SECTOR);
+      doneSectors += n;
+    }
+    cache.set(key, out);
+    return out;
+  }
+
+  // Versión síncrona para iop_hle.js: solo devuelve si ya está en caché
+  function readFile(path) {
+    const key = normalize(path);
+    return cache.get(key) || null;
+  }
+
+  async function loadISO(f, logger) {
     if (logger) logFn = logger;
-    iso = new Uint8Array(buffer);
-    isoDv = new DataView(buffer);
+    file = f;
     files.clear();
+    cache.clear();
     bootPath = null;
 
-    // Detectar 2048 vs 2352 buscando "CD001" en el sector 16
     let found = false;
     for (const ss of [2048, 2352]) {
       sectorSize = ss;
       try {
-        const s16 = readSector(16, 1);
+        const s16 = await readSectors(16, 1);
         const magic = String.fromCharCode(s16[1], s16[2], s16[3], s16[4], s16[5]);
         if (magic === 'CD001') { found = true; break; }
       } catch (e) {}
     }
-    if (!found) throw new Error('No es una ISO9660 válida. ¿Es una ISO de PS2 descomprimida?');
+    if (!found) throw new Error('No es una ISO9660 válida');
 
-    const pvd = readSector(16, 1);
+    const pvd = await readSectors(16, 1);
     const dv = new DataView(pvd.buffer, pvd.byteOffset, pvd.byteLength);
-    // Root directory record está en offset 156 del PVD
     const rootLba = dv.getUint32(156 + 2, true);
     const rootSize = dv.getUint32(156 + 10, true);
-    parseDir(rootLba, rootSize);
+    await parseDir(rootLba, rootSize);
 
-    log('[CDVD] ISO cargada: ' + (iso.length / 1024 / 1024).toFixed(1) + ' MB, sector=' + sectorSize);
-    log('[CDVD] Archivos: ' + [...files.keys()].slice(0, 20).join(', '));
+    log('[CDVD] ISO: ' + file.name + ' ' + (file.size / 1024 / 1024).toFixed(1) + ' MB, sector=' + sectorSize);
+    log('[CDVD] Archivos: ' + [...files.keys()].slice(0, 30).join(', '));
 
-    const cnf = readFile('SYSTEM.CNF');
-    if (!cnf) throw new Error('La ISO no tiene SYSTEM.CNF, no parece juego de PS2');
+    const cnf = await readFileAsync('SYSTEM.CNF');
+    if (!cnf) throw new Error('La ISO no tiene SYSTEM.CNF');
     const text = new TextDecoder().decode(cnf);
     log('[CDVD] SYSTEM.CNF:\n' + text.trim());
     const m = text.match(/BOOT2\s*=\s*(\S+)/i);
@@ -100,41 +129,29 @@ const CDVD = (() => {
     return { bootPath, files: [...files.keys()] };
   }
 
-  function normalize(path) {
-    return path
-      .replace(/^cdrom0:\\/i, '')
-      .replace(/^cdrom0:/i, '')
-      .replace(/\\/g, '/')
-      .replace(/;1$/i, '')
-      .toUpperCase();
-  }
-
-  function readFile(path) {
-    const key = normalize(path);
-    const f = files.get(key);
-    if (!f) return null;
-    const data = readSector(f.lba, Math.ceil(f.size / SECTOR));
-    return data.subarray(0, f.size);
-  }
-
-  function loadBootELF(cpu) {
+  async function loadBootELF(cpu) {
     if (!bootPath) throw new Error('CDVD: carga primero una ISO');
-    const elf = readFile(bootPath);
-    if (!elf) throw new Error('No se encontró el ejecutable del juego: ' + bootPath);
-    // Copia a un ArrayBuffer propio, loadELF espera eso
-    const buf = elf.slice().buffer;
-    const entry = loadELF(cpu, buf);
+    const elf = await readFileAsync(bootPath);
+    if (!elf) throw new Error('No se encontró el ejecutable: ' + bootPath);
+    const entry = loadELF(cpu, elf.slice().buffer);
     log('[CDVD] ELF del juego cargado. Entry: 0x' + hex(entry));
     return entry;
   }
 
+  // Precarga un archivo para que iop_hle lo pueda abrir de forma síncrona
+  async function preload(path) {
+    return readFileAsync(path);
+  }
+
   return {
     loadISO,
-    readFile,
     loadBootELF,
-    readSector,
+    readFile,
+    readFileAsync,
+    preload,
+    normalize,
     get bootPath() { return bootPath; },
     get files() { return files; },
-    get loaded() { return !!iso; },
+    get loaded() { return !!file; },
   };
 })();
