@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 12.2: ELF sintético + GS mejorado</title>
+<title>Emulador de PS2 — Hito 13: ISO + SYSTEM.CNF</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -16,7 +16,7 @@
   .btn { min-height:40px; padding:0 10px; border-radius:9px; border:1px solid var(--line); background:transparent; color:var(--text); font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; font-size:12px; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#0a1024; }
   .btn:hover { border-color: var(--accent); }
-  pre { margin:0 0 10px; padding:10px; background:var(--panel); border:1px solid var(--line); border-radius:9px; overflow:auto; font:11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; }
+  pre { margin:0 0 10px; padding:10px; background:var(--panel); border:1px solid var(--line); border-radius:9px; overflow:auto; font:11.5px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space:pre; }
   #out { min-height:80px; max-height:200px; white-space:pre-wrap; }
   #regs { max-height:160px; }
   #diag { min-height:140px; max-height:340px; overflow:auto; white-space:pre-wrap; background:#111a3b; border:1px solid #26356b; border-radius:9px; padding:10px; font:11px/1.45 ui-monospace, monospace; }
@@ -32,8 +32,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 12.2: ELF sintético + GS mejorado (VRAM 4MB, transferencias, blending, TEX1, CLUT).</p>
-
+  <p>Hito 13: ISO9660 + SYSTEM.CNF + arranque de juego. Hito 12.2: ELF sintético + GS mejorado.</p>
   <div class="row">
     <button class="btn primary" id="testtex" type="button">Textura</button>
     <button class="btn" id="testvif" type="button">VIF→VU1→GS</button>
@@ -45,6 +44,7 @@
     <button class="btn" id="testsema" type="button">Semáforo</button>
     <button class="btn primary" id="testelf" type="button">ELF sintético</button>
     <button class="btn" id="padtoggle" type="button">Mando en pantalla</button>
+    <label class="btn primary">ISO PS2<input id="iso" type="file" accept=".iso,.bin" hidden></label>
     <label class="btn">ELF<input id="elf" type="file" hidden></label>
     <label class="btn">BIOS<input id="bios" type="file" hidden></label>
     <button class="btn" id="step" type="button">Paso</button>
@@ -52,15 +52,11 @@
     <button class="btn" id="reset" type="button">Reiniciar</button>
     <button class="btn" id="cleardiag" type="button">Limpiar</button>
   </div>
-
   <div class="grid">
     <div>
-      <h2>Estado CPU</h2>
-      <pre id="regs"></pre>
-      <h2>Consola</h2>
-      <pre id="out"></pre>
-      <h2>Diagnóstico</h2>
-      <div id="diag"></div>
+      <h2>Estado CPU</h2><pre id="regs"></pre>
+      <h2>Consola</h2><pre id="out"></pre>
+      <h2>Diagnóstico</h2><div id="diag"></div>
     </div>
     <div>
       <h2>Salida GS</h2>
@@ -74,6 +70,7 @@
         <div class="stat"><span>Halted</span><span id="s-halted">no</span></div>
         <div class="stat"><span>Steps</span><span id="s-steps">0</span></div>
         <div class="stat"><span>VU1 PC</span><span id="s-vu1pc">0</span></div>
+        <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
       </div>
     </div>
   </div>
@@ -86,26 +83,22 @@
 <script src="gs.js"></script>
 <script src="hardware.js"></script>
 <script src="iop_hle.js"></script>
+<script src="cdvd.js"></script>
 <script src="input.js"></script>
 <script>
   const cpu = new R5900();
   const $ = (id) => document.getElementById(id);
   const diagEl = $('diag');
   const pad = new PS2Hardware();
-
   const log = (t) => {
-    $('out').textContent += t + '\n';
-    $('out').scrollTop = 1e9;
-    diagEl.textContent += t + '\n';
-    diagEl.scrollTop = 1e9;
+    $('out').textContent += t + '\n'; $('out').scrollTop = 1e9;
+    diagEl.textContent += t + '\n'; diagEl.scrollTop = 1e9;
   };
-
   const kernel = createKernel(cpu, log);
   cpu.syscall = attachIOP(cpu, kernel, log);
   VU0.init(false, log);
   VU1.init(true, log);
   GS.init($('canvas'), log);
-  let reload = null;
 
   const origRead32 = cpu.read32.bind(cpu);
   cpu.read32 = function (addr) {
@@ -113,7 +106,6 @@
     if ((addr & 0x1FFFFFFF) === 0x1F801044) return 0x0007;
     return origRead32(addr);
   };
-
   VU1.onXGKick = (addr) => {
     const maxQwords = VU1.memSize / 16;
     for (let i = 0; i < maxQwords; i++) {
@@ -122,28 +114,18 @@
     }
     log('  XGKICK sin EOP');
   };
-
-  const verSpan = document.getElementById('ver-kernel');
-  const verBadge = $('ver-badge');
-  if (kernel.version === 'v12.2') {
-    verSpan.textContent = 'v12.2 ✓'; verBadge.style.background = '#22c55e';
-  } else {
-    verSpan.textContent = kernel.version || 'OLD';
-    verBadge.style.background = '#ef4444';
-  }
+  const verSpan = $('ver-kernel'), verBadge = $('ver-badge');
+  if (kernel.version === 'v12.2') { verSpan.textContent = 'v12.2 ✓'; verBadge.style.background = '#22c55e'; }
+  else { verSpan.textContent = kernel.version || 'OLD'; verBadge.style.background = '#ef4444'; }
 
   const kstate = kernel.state();
   Input.attach({ log }); kstate.padProvider = Input.read;
   $('padtoggle').addEventListener('click', () => Input.toggleOverlay());
-  kstate.onVSync = () => {
-    if (GS.frameReady) { GS.present(); GS.frameReady = false; }
-  };
+  kstate.onVSync = () => { if (GS.frameReady) { GS.present(); GS.frameReady = false; } };
 
   function show() {
     let s = 'pc ' + hex(cpu.pc) + '  pasos ' + cpu.steps + (cpu.halted ? '  [detenido]' : '') + '\n';
-    for (let i = 0; i < 32; i++) {
-      s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
-    }
+    for (let i = 0; i < 32; i++) s += REG_NAMES[i].padEnd(4) + hex(cpu.get(i)) + (i % 4 === 3 ? '\n' : '   ');
     $('regs').textContent = s;
     const st = kernel.state();
     $('s-vsync').textContent = st.vsync;
@@ -154,340 +136,175 @@
     $('s-halted').textContent = cpu.halted ? 'sí' : 'no';
     $('s-steps').textContent = cpu.steps;
     $('s-vu1pc').textContent = VU1.pc;
+    $('s-iso').textContent = (typeof CDVD !== 'undefined' && CDVD.loaded) ? CDVD.bootPath : 'no';
   }
-
   function guard(fn) {
     try {
       if (cpu.halted) { log('El programa ya terminó. Pulsa Reiniciar.'); return; }
       fn();
-    } catch (e) {
-      log('ERROR: ' + e.message);
-      cpu.halted = true;
-    }
+    } catch (e) { log('ERROR: ' + e.message); cpu.halted = true; }
     show();
   }
-
   function setupTest() {
     cpu.reset(0x00100000);
     cpu.dv.setUint32(0x00100000, 0x1000FFFF, true);
     cpu.dv.setUint32(0x00100004, 0x00000000, true);
-    kernel.reset();
-    GS.resetState();
-    GS.framebuffer.fill(0xFF000000);
-    $('out').textContent = '';
-    $('diag').textContent = '';
+    kernel.reset(); GS.resetState(); GS.framebuffer.fill(0xFF000000);
+    $('out').textContent = ''; $('diag').textContent = '';
   }
-
   let programLoaded = false;
 
+  $('iso').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      log('=== Cargando ISO: ' + f.name + ' (' + (f.size/1024/1024).toFixed(1) + ' MB) ===');
+      const buf = await f.arrayBuffer();
+      CDVD.loadISO(buf, log);
+      CDVD.loadBootELF(cpu);
+      kernel.reset(); GS.resetState(); GS.framebuffer.fill(0xFF000000); GS.present();
+      programLoaded = true;
+      log('Juego listo. Pulsa Ejecutar.');
+      show();
+    } catch (err) { log('ERROR cargando ISO: ' + err.message); }
+  });
   $('elf').addEventListener('change', async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
+    const f = e.target.files[0]; if (!f) return;
     try {
-      const buf = await f.arrayBuffer();
-      const entry = loadELF(cpu, buf);
-      kernel.reset();
-      GS.resetState();
-      GS.framebuffer.fill(0xFF000000);
-      GS.present();
-      $('out').textContent = '';
-      programLoaded = true;
-      log(`ELF cargado. Entry: 0x${hex(entry)}`);
-      show();
-    } catch (err) {
-      log('ERROR cargando ELF: ' + err.message);
-    }
+      const entry = loadELF(cpu, await f.arrayBuffer());
+      kernel.reset(); GS.resetState(); GS.framebuffer.fill(0xFF000000); GS.present();
+      $('out').textContent = ''; programLoaded = true;
+      log('ELF cargado. Entry: 0x' + hex(entry)); show();
+    } catch (err) { log('ERROR cargando ELF: ' + err.message); }
   });
-
   $('bios').addEventListener('change', async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
+    const f = e.target.files[0]; if (!f) return;
     try {
-      const buf = await f.arrayBuffer();
-      loadBIOS(cpu, buf);
-      cpu.reset(0xBFC00000);
-      kernel.reset();
-      GS.resetState();
-      GS.present();
-      programLoaded = true;
-      log('BIOS cargada. PC=0xBFC00000. Pulsa Ejecutar.');
-      show();
-    } catch (err) {
-      log('ERROR cargando BIOS: ' + err.message);
-    }
+      loadBIOS(cpu, await f.arrayBuffer());
+      cpu.reset(0xBFC00000); kernel.reset(); GS.resetState(); GS.present();
+      programLoaded = true; log('BIOS cargada. PC=0xBFC00000. Pulsa Ejecutar.'); show();
+    } catch (err) { log('ERROR cargando BIOS: ' + err.message); }
   });
 
-  let running = false;
-  let frameCount = 0;
+  let running = false, frameCount = 0;
   function runFrame() {
     if (!running) return;
     try {
       const t0 = performance.now();
-      while (performance.now() - t0 < 12 && !cpu.halted) {
-        kernel.run(20000);
-      }
-    } catch (e) {
-      log('ERROR en ejecución: ' + e.message);
-      running = false;
-      cpu.halted = true;
-    }
+      while (performance.now() - t0 < 12 && !cpu.halted) kernel.run(20000);
+    } catch (e) { log('ERROR en ejecución: ' + e.message); running = false; cpu.halted = true; }
     if (GS.frameReady) { GS.present(); GS.frameReady = false; }
     if ((frameCount++ % 6) === 0 || cpu.halted) show();
     if (!cpu.halted && running) requestAnimationFrame(runFrame);
-    else {
-      running = false;
-      $('run').textContent = 'Ejecutar';
-      show();
-    }
+    else { running = false; $('run').textContent = 'Ejecutar'; show(); }
   }
-
   $('run').addEventListener('click', () => {
-    if (running) {
-      running = false;
-      $('run').textContent = 'Ejecutar';
-      return;
+    if (running) { running = false; $('run').textContent = 'Ejecutar'; return; }
+    if (!programLoaded && cpu.read32(cpu.pc) === 0 && cpu.pc === 0) {
+      log('No hay programa cargado. Carga una ISO, un ELF o BIOS primero.'); return;
     }
-    if (!programLoaded) {
-      const ins = cpu.read32(cpu.pc);
-      if (ins === 0 && cpu.pc === 0) {
-        log('No hay programa cargado. Cargá un ELF o BIOS primero.');
-        return;
-      }
-    }
-    running = true;
-    $('run').textContent = 'Pausa';
-    runFrame();
+    running = true; $('run').textContent = 'Pausa'; runFrame();
   });
-
   $('step').addEventListener('click', () => guard(() => cpu.step()));
-
   $('reset').addEventListener('click', () => {
-    running = false;
-    $('run').textContent = 'Ejecutar';
-    programLoaded = false;
-    cpu.reset(cpu.pc);
-    kernel.reset();
-    GS.resetState();
-    GS.framebuffer.fill(0xFF000000);
-    GS.present();
-    $('out').textContent = '';
-    show();
+    running = false; $('run').textContent = 'Ejecutar'; programLoaded = false;
+    cpu.reset(cpu.pc); kernel.reset(); GS.resetState(); GS.framebuffer.fill(0xFF000000); GS.present();
+    $('out').textContent = ''; show();
   });
-
   $('cleardiag').addEventListener('click', () => { diagEl.textContent = ''; });
 
   $('testtex').addEventListener('click', () => guard(() => {
-    log('=== TEST TEXTURA: triángulo con textura 8x8 ===');
-    setupTest();
-    GS.verbose = true;
-    GS.tex0 = { tbp: 0, tbw: 1, psm: 0, tw: 3, th: 3 };
-    GS.texPSM = 0;
-    GS.texW = 8; GS.texH = 8;
-    GS.texReady = true;
-    for (let y = 0; y < 8; y++) {
-      for (let x = 0; x < 8; x++) {
-        const color = x < 4 ? 0xFF0000FF : 0xFFFFFFFF;
-        GS.vram[(0 * 64 + y * 1 * 64 + x) & 0xFFFFF] = color;
-      }
-    }
-    GS.primType = 3;
-    GS.iip = 0;
-    GS.tme = 1;
-    GS.curColor = [255, 255, 255];
-    GS.queue.length = 0;
-    GS.pushVertex(100 << 4, 100 << 4); GS.curUV = [0, 0];
-    GS.pushVertex(300 << 4, 100 << 4); GS.curUV = [8, 0];
-    GS.pushVertex(200 << 4, 300 << 4); GS.curUV = [4, 8];
-    GS.present();
-    log('  Triángulo texturizado enviado.');
+    log('=== TEST TEXTURA: triángulo con textura 8x8 ==='); setupTest(); GS.verbose = true;
+    GS.tex0 = { tbp: 0, tbw: 1, psm: 0, tw: 3, th: 3 }; GS.texPSM = 0; GS.texW = 8; GS.texH = 8; GS.texReady = true;
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++)
+      GS.vram[(y * 64 + x) & 0xFFFFF] = x < 4 ? 0xFF0000FF : 0xFFFFFFFF;
+    GS.primType = 3; GS.iip = 0; GS.tme = 1; GS.curColor = [255,255,255]; GS.queue.length = 0;
+    GS.pushVertex(100<<4,100<<4); GS.curUV=[0,0];
+    GS.pushVertex(300<<4,100<<4); GS.curUV=[8,0];
+    GS.pushVertex(200<<4,300<<4); GS.curUV=[4,8];
+    GS.present(); log('  Triángulo texturizado enviado.');
   }));
-
   $('testvif').addEventListener('click', () => guard(() => {
-    log('=== TEST VIF→VU1→GS ===');
-    setupTest();
-    const tagLo = 1n | (1n << 15n) | (0x03n << 47n) | (1n << 60n);
-    const tagHi = 0x0En;
+    log('=== TEST VIF→VU1→GS ==='); setupTest();
+    const tagLo = 1n | (1n<<15n) | (0x03n<<47n) | (1n<<60n), tagHi = 0x0En;
     const dv = new DataView(VU1.mem.buffer);
-    dv.setUint32(0, Number(tagLo & 0xFFFFFFFFn), true);
-    dv.setUint32(4, Number((tagLo >> 32n) & 0xFFFFFFFFn), true);
-    dv.setUint32(8, Number(tagHi & 0xFFFFFFFFn), true);
-    dv.setUint32(12, Number((tagHi >> 32n) & 0xFFFFFFFFn), true);
-    VU1.vi[1] = 0;
-    const xgkick = (0x40 << 25) | (1 << 11) | 0x6FC;
-    VU1.loadMicro([[xgkick, 0x40000000]]);
-    VU1.run(0, 10);
+    dv.setUint32(0, Number(tagLo & 0xFFFFFFFFn), true); dv.setUint32(4, Number((tagLo>>32n)&0xFFFFFFFFn), true);
+    dv.setUint32(8, Number(tagHi & 0xFFFFFFFFn), true); dv.setUint32(12, Number((tagHi>>32n)&0xFFFFFFFFn), true);
+    VU1.vi[1]=0; VU1.loadMicro([[(0x40<<25)|(1<<11)|0x6FC, 0x40000000]]); VU1.run(0,10);
     log('  XGKICK ejecutado. GS.gifDone=' + GS.gifDone);
   }));
-
   $('testlqisqi').addEventListener('click', () => guard(() => {
-    log('=== TEST LQI/SQI ===');
-    setupTest();
-    VU1.memWrite(0, floatToBits(1.0), 4);
-    VU1.memWrite(4, floatToBits(2.0), 4);
-    VU1.memWrite(8, floatToBits(3.0), 4);
-    VU1.memWrite(12, floatToBits(4.0), 4);
-    const lqi = (0x40 << 25) | (0xF << 21) | (1 << 16) | (2 << 11) | 0x37C;
-    VU1.vi[2] = 0;
-    VU1.loadMicro([[lqi, 0x40000000]]);
-    VU1.run(0, 10);
+    log('=== TEST LQI/SQI ==='); setupTest();
+    [1,2,3,4].forEach((v,i)=>VU1.memWrite(i*4, floatToBits(v), 4));
+    VU1.vi[2]=0; VU1.loadMicro([[(0x40<<25)|(0xF<<21)|(1<<16)|(2<<11)|0x37C, 0x40000000]]); VU1.run(0,10);
     log('  VF[1] = ' + JSON.stringify(VU1.readVF(1)));
     log('  VI[2] después de LQI = ' + VU1.vi[2] + ' (esperado: 1)');
   }));
-
   $('testc1int').addEventListener('click', () => guard(() => {
-    log('=== TEST C1: integer ops ===');
-    setupTest();
-    VU1.vi[1] = 10; VU1.vi[2] = 3;
-    const iadd = (0x40 << 25) | (1 << 11) | (2 << 16) | (3 << 6) | 0x30;
-    const isub = (0x40 << 25) | (1 << 11) | (2 << 16) | (4 << 6) | 0x31;
-    VU1.loadMicro([[iadd, 0], [isub, 0x40000000]]);
-    VU1.run(0, 10);
+    log('=== TEST C1: integer ops ==='); setupTest(); VU1.vi[1]=10; VU1.vi[2]=3;
+    VU1.loadMicro([[(0x40<<25)|(1<<11)|(2<<16)|(3<<6)|0x30,0],[(0x40<<25)|(1<<11)|(2<<16)|(4<<6)|0x31,0x40000000]]);
+    VU1.run(0,10);
     log('  VI[3] (IADD 10+3) = ' + VU1.vi[3] + ' (esperado 13)');
     log('  VI[4] (ISUB 10-3) = ' + VU1.vi[4] + ' (esperado 7)');
   }));
-
   $('testc1branch').addEventListener('click', () => guard(() => {
-    log('=== TEST C1: branch ===');
-    setupTest();
-    const b = (0x20 << 25) | 1;
-    const iadd = (0x40 << 25) | (1 << 11) | (2 << 16) | (5 << 6) | 0x30;
-    VU1.vi[1] = 100; VU1.vi[2] = 1;
-    VU1.loadMicro([[b, 0], [iadd, 0], [iadd, 0], [iadd, 0x40000000]]);
-    VU1.run(0, 10);
+    log('=== TEST C1: branch ==='); setupTest();
+    const iadd=(0x40<<25)|(1<<11)|(2<<16)|(5<<6)|0x30; VU1.vi[1]=100; VU1.vi[2]=1;
+    VU1.loadMicro([[(0x20<<25)|1,0],[iadd,0],[iadd,0],[iadd,0x40000000]]); VU1.run(0,10);
     log('  VI[5] después de B = ' + VU1.vi[5] + ' (esperado 102)');
     log('  VU1.pc final = ' + VU1.pc + ' (esperado 4)');
   }));
-
   $('testc2xgkick').addEventListener('click', () => guard(() => {
-    log('=== TEST C2: XGKICK ===');
-    setupTest();
-    const dv = new DataView(VU1.mem.buffer);
-    const tagLo = 1n | (1n << 15n) | (0x06n << 47n) | (2n << 60n);
-    const tagHi = 0x10n;
-    dv.setUint32(0, Number(tagLo & 0xFFFFFFFFn), true);
-    dv.setUint32(4, Number((tagLo >> 32n) & 0xFFFFFFFFn), true);
-    dv.setUint32(8, Number(tagHi & 0xFFFFFFFFn), true);
-    dv.setUint32(12, Number((tagHi >> 32n) & 0xFFFFFFFFn), true);
-    dv.setUint32(16, 0x06, true);
-    dv.setUint32(20, 0, true); dv.setUint32(24, 0, true); dv.setUint32(28, 0, true);
-    dv.setUint32(32, 0xFF, true);
-    dv.setUint32(36, 0, true); dv.setUint32(40, 0xFF, true); dv.setUint32(44, 0x80, true);
-    VU1.vi[1] = 0;
-    const xgkick = (0x40 << 25) | (1 << 11) | 0x6FC;
-    VU1.loadMicro([[xgkick, 0x40000000]]);
-    VU1.run(0, 10);
+    log('=== TEST C2: XGKICK ==='); setupTest();
+    const dv=new DataView(VU1.mem.buffer);
+    const tagLo=1n|(1n<<15n)|(0x06n<<47n)|(2n<<60n), tagHi=0x10n;
+    dv.setUint32(0,Number(tagLo&0xFFFFFFFFn),true); dv.setUint32(4,Number((tagLo>>32n)&0xFFFFFFFFn),true);
+    dv.setUint32(8,Number(tagHi&0xFFFFFFFFn),true); dv.setUint32(12,Number((tagHi>>32n)&0xFFFFFFFFn),true);
+    dv.setUint32(16,0x06,true); dv.setUint32(32,0xFF,true); dv.setUint32(40,0xFF,true); dv.setUint32(44,0x80,true);
+    VU1.vi[1]=0; VU1.loadMicro([[(0x40<<25)|(1<<11)|0x6FC,0x40000000]]); VU1.run(0,10);
     log('  XGKICK ejecutado. GS.gifDone=' + GS.gifDone);
   }));
-
   $('testthreads').addEventListener('click', () => guard(() => {
-    log('=== TEST THREADS ===');
-    setupTest();
-    const st = kernel.state();
-    log('  Threads actuales: ' + st.threads.size);
+    log('=== TEST THREADS ==='); setupTest();
+    log('  Threads actuales: ' + kernel.state().threads.size);
   }));
-
   $('testsema').addEventListener('click', () => guard(() => {
-    log('=== TEST SEMA ===');
-    setupTest();
-    const st = kernel.state();
-    const id = 100;
-    st.semas.set(id, { count: 0, max: 1 });
-    log('  Sema[100] creado, count=0');
-    st.semas.get(id).count++;
-    log('  Después de Signal: count=' + st.semas.get(id).count);
-    if (st.semas.get(id).count > 0) {
-      st.semas.get(id).count--;
-      log('  Después de Wait: count=' + st.semas.get(id).count);
-    }
+    log('=== TEST SEMA ==='); setupTest();
+    const st=kernel.state(); st.semas.set(100,{count:0,max:1});
+    log('  Sema[100] creado, count=0'); st.semas.get(100).count++;
+    log('  Después de Signal: count=' + st.semas.get(100).count);
+    if (st.semas.get(100).count>0) { st.semas.get(100).count--; log('  Después de Wait: count=' + st.semas.get(100).count); }
   }));
-
   $('testelf').addEventListener('click', () => guard(() => {
-    log('=== TEST ELF: triángulo vía GS desde código MIPS ===');
-    setupTest();
-    let writeGifCalls = 0;
-    const origWriteGif = GS.writeGif.bind(GS);
-    GS.writeGif = function(off, v) { writeGifCalls++; return origWriteGif(off, v); };
-    let regCalls = [];
-    const origReg = GS.reg.bind(GS);
-    GS.reg = function(r, lo, hi) { regCalls.push(r); return origReg(r, lo, hi); };
-    let pushVertexCalls = 0;
-    const origPushVertex = GS.pushVertex.bind(GS);
-    GS.pushVertex = function(rawX, rawY) { pushVertexCalls++; return origPushVertex(rawX, rawY); };
-    log('  region(0x10006000) = ' + JSON.stringify(cpu.region(0x10006000)));
-    let pc = 0x00100000;
-    const dv = cpu.dv;
-    const emit = (ins) => { dv.setUint32(pc, ins, true); pc += 4; };
-    const loadImm = (reg, imm) => {
-      emit((0x0F << 26) | (reg << 16) | ((imm >>> 16) & 0xFFFF));
-      emit((0x0D << 26) | (reg << 21) | (reg << 16) | (imm & 0xFFFF));
-    };
-    const sw = (rt, off, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | (off & 0xFFFF));
-    const swr = (rt, rs) => emit((0x2B << 26) | (rs << 21) | (rt << 16) | 0);
-    loadImm(8, 0x12001000);
-    loadImm(9, 0x00000600); sw(9, 0x00, 8);
-    loadImm(9, 0x00000000); sw(9, 0x40, 8);
-    loadImm(9, 0x00000000); sw(9, 0xE0, 8);
-    loadImm(9, 0x00000000); sw(9, 0x70, 8);
-    loadImm(9, 0x00000000); sw(9, 0x80, 8);
-    loadImm(9, 0x00000000); sw(9, 0x100, 8);
-    loadImm(10, 0x10006000);
-    loadImm(9, 0x00008001); swr(9, 10);
-    loadImm(9, 0x20018000); swr(9, 10);
-    loadImm(9, 0x00000010); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000003); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x000000FF); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000080); swr(9, 10);
-    loadImm(9, 0x00008003); swr(9, 10);
-    loadImm(9, 0x10018000); swr(9, 10);
-    loadImm(9, 0x00000005); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000640); swr(9, 10);
-    loadImm(9, 0x00000640); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x000012C0); swr(9, 10);
-    loadImm(9, 0x00000640); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000C80); swr(9, 10);
-    loadImm(9, 0x000012C0); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    loadImm(9, 0x00000000); swr(9, 10);
-    emit(0x24040000);
-    emit(0x24030004);
-    emit(0x0000000C);
-    cpu.pc = 0x00100000;
-    cpu.npc = 0x00100004;
-    log('  Código MIPS escrito en 0x100000. Ejecutando 1000 pasos...');
+    log('=== TEST ELF: triángulo vía GS desde código MIPS ==='); setupTest();
+    let writeGifCalls=0, regCalls=[], pushVertexCalls=0;
+    const oWG=GS.writeGif.bind(GS), oReg=GS.reg.bind(GS), oPV=GS.pushVertex.bind(GS);
+    GS.writeGif=(o,v)=>{writeGifCalls++; return oWG(o,v);};
+    GS.reg=(r,lo,hi)=>{regCalls.push(r); return oReg(r,lo,hi);};
+    GS.pushVertex=(x,y)=>{pushVertexCalls++; return oPV(x,y);};
     try {
-      for (let i = 0; i < 1000 && !cpu.halted; i++) cpu.step();
-      log('  --- RESULTADO ---');
-      log('  writeGifCalls = ' + writeGifCalls);
-      log('  regCalls = ' + JSON.stringify(regCalls));
-      log('  pushVertexCalls = ' + pushVertexCalls);
-      log('  GS.primType = ' + GS.primType);
-      log('  GS.queue.length = ' + GS.queue.length);
-      log('  GS.gifDone = ' + GS.gifDone);
-      log('  GS.frameReady = ' + GS.frameReady);
-      log('  GS.curColor = ' + JSON.stringify(GS.curColor));
-      log('  GS.gif = ' + (GS.gif ? JSON.stringify(GS.gif) : 'null'));
-      log('  GS.qw.length = ' + GS.qw.length);
+      let pc=0x00100000; const dv=cpu.dv;
+      const emit=(ins)=>{dv.setUint32(pc,ins,true); pc+=4;};
+      const loadImm=(reg,imm)=>{emit((0x0F<<26)|(reg<<16)|((imm>>>16)&0xFFFF)); emit((0x0D<<26)|(reg<<21)|(reg<<16)|(imm&0xFFFF));};
+      const sw=(rt,off,rs)=>emit((0x2B<<26)|(rs<<21)|(rt<<16)|(off&0xFFFF));
+      const swr=(rt,rs)=>emit((0x2B<<26)|(rs<<21)|(rt<<16));
+      const W=(v)=>{loadImm(9,v); swr(9,10);};
+      loadImm(8,0x12001000);
+      [[0x600,0],[0,0x40],[0,0xE0],[0,0x70],[0,0x80],[0,0x100]].forEach(([v,o])=>{loadImm(9,v); sw(9,o,8);});
+      loadImm(10,0x10006000);
+      [0x8001,0x20018000,0x10,0, 3,0,0,0, 0xFF,0,0,0x80,
+       0x8003,0x10018000,5,0,
+       0x640,0x640,0,0, 0x12C0,0x640,0,0, 0xC80,0x12C0,0,0].forEach(W);
+      emit(0x24040000); emit(0x24030004); emit(0x0000000C);
+      cpu.pc=0x00100000; cpu.npc=0x00100004;
+      for(let i=0;i<1000 && !cpu.halted;i++) cpu.step();
+      log('  writeGifCalls = '+writeGifCalls);
+      log('  regCalls = '+JSON.stringify(regCalls));
+      log('  pushVertexCalls = '+pushVertexCalls);
+      log('  GS.primType = '+GS.primType+'  GS.queue.length = '+GS.queue.length);
+      log('  GS.gifDone = '+GS.gifDone+'  GS.frameReady = '+GS.frameReady);
       GS.present();
-    } catch (e) {
-      log('  ERROR ejecutando: ' + e.message);
-    } finally {
-      GS.writeGif = origWriteGif;
-      GS.reg = origReg;
-      GS.pushVertex = origPushVertex;
-    }
+    } finally { GS.writeGif=oWG; GS.reg=oReg; GS.pushVertex=oPV; }
   }));
-
   show();
 </script>
 </body>
