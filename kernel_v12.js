@@ -1,4 +1,4 @@
-// Kernel HLE v12.4 — tabla syscall corregida (0x70+) + SifGetReg/SetReg + semas + DMAC + VSync
+// Kernel HLE v12.5 — SifGetReg con bit listo + semas + DMAC + VSync
 const SYSCALL_NAMES = {
   0x01:'ResetEE',0x02:'SetGsCrt',0x04:'Exit',0x06:'LoadExecPS2',0x07:'ExecPS2',
   0x10:'AddIntcHandler',0x11:'RemoveIntcHandler',0x12:'AddDmacHandler',0x13:'RemoveDmacHandler',
@@ -14,10 +14,10 @@ const SYSCALL_NAMES = {
   0x4A:'SetOsdConfigParam',0x4B:'GetOsdConfigParam',
   0x5B:'GetEntryAddress',
   0x64:'FlushCache',
-  0x70:'GsGetIMR',0x71:'iGsGetIMR',0x72:'GsPutIMR',0x73:'iGsPutIMR',
-  0x74:'SetPgifHandler',0x75:'SetVSyncFlag',0x76:'SetSyscall',0x77:'_print',
-  0x78:'SifDmaStat',0x79:'SifSetDma',0x7A:'SifSetDChain',0x7B:'SifSetReg',0x7C:'SifGetReg',
-  0x7D:'ExecOSD',0x7E:'Deci2Call',0x7F:'PSMode',0x80:'MachineType',0x81:'GetMemorySize',
+  0x70:'GsGetIMR',0x71:'GsPutIMR',0x72:'iGsGetIMR',0x73:'SetVSyncFlag',
+  0x74:'SetSyscall',0x75:'_print',
+  0x76:'SifDmaStat',0x77:'SifSetDma',0x78:'SifSetDChain',0x79:'SifSetReg',0x7A:'SifGetReg',
+  0x7B:'ExecOSD',0x7C:'Deci2Call',0x7D:'PSMode',0x7E:'MachineType',0x7F:'GetMemorySize',
 };
 const HW={
   T0_COUNT:0x00000,T1_COUNT:0x00800,T2_COUNT:0x01000,T3_COUNT:0x01800,
@@ -36,7 +36,7 @@ const CHCR={DIR_FROMMEM:1,MOD_NORMAL:0,MOD_CHAIN:1,MOD_ILEAVE:2,STR:1<<8};
 const TH={RUN:0,READY:1,WAIT:2,SLEEP:3,SUSP:4,ZOMBIE:5};
 
 function createKernel(cpu,log){
-  log('[kernel_v12.4 — tabla syscall corregida]');
+  log('[kernel_v12.5 — SifGetReg listo]');
   const k={
     sp:0,heapEnd:0,imr:0n,nextId:1,semas:new Map(),threads:new Map(),
     mainThreadId:1,currentThread:1,intr:0,intrMask:0,
@@ -44,7 +44,7 @@ function createKernel(cpu,log){
     dmacCh:Array.from({length:10},()=>({chcr:0,madr:0,qwc:0,tadr:0,asr0:0,asr1:0,active:false,chainStack:[]})),
     dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
     vif0Stat:0,vif1Stat:0,gifStat:0,sifMscom:0,sifSmcom:0,sifMsflg:0,sifSmflg:0,sifCtrl:0,
-    sifRegs:{},pgifHandler:0,
+    sifRegs:{4:0x20000},
     vsync:0,onVSync:null,stepsPerVSync:200000,padProvider:null,nextVSync:0,
     idle:false,idleTicks:0,inIntr:false,vsFlag1:0,vsFlag2:0,sifDma:new Map(),osd:0x34010,
   };
@@ -234,11 +234,11 @@ function createKernel(cpu,log){
     else if(off===HW.VIF0_STAT)k.vif0Stat=v;
     else if(off===HW.VIF1_STAT)k.vif1Stat=v;
     else if(off===HW.GIF_STAT)k.gifStat=v;
-    else if(off===HW.SIF_MSCOM){k.sifMscom=v;k.sifRegs[3]=v;}
-    else if(off===HW.SIF_SMCOM){k.sifSmcom=v;k.sifRegs[4]=v;}
-    else if(off===HW.SIF_MSFLG){k.sifMsflg|=v;k.sifRegs[5]=k.sifMsflg;}
-    else if(off===HW.SIF_SMFLG){k.sifSmflg|=v;k.sifRegs[6]=k.sifSmflg;}
-    else if(off===HW.SIF_CTRL){k.sifCtrl=v;k.sifRegs[7]=v;}
+    else if(off===HW.SIF_MSCOM)k.sifMscom=v;
+    else if(off===HW.SIF_SMCOM)k.sifSmcom=v;
+    else if(off===HW.SIF_MSFLG)k.sifMsflg|=v;
+    else if(off===HW.SIF_SMFLG)k.sifSmflg|=v;
+    else if(off===HW.SIF_CTRL)k.sifCtrl=v;
   }
   const origWrite32=cpu.write32.bind(cpu);
   cpu.write32=function(addr,v){
@@ -409,34 +409,32 @@ function createKernel(cpu,log){
     0x5B:()=>ret(userSys[cpu.get(4)]|0),
     0x64:()=>ret(0),
     0x70:()=>cpu.set64(2,k.imr),
-    0x71:()=>cpu.set64(2,k.imr),
-    0x72:()=>{k.imr=cpu.get64(4);if(typeof GS!=='undefined')GS.imr=Number(k.imr&0xFFFFFFFFn);ret(0);},
-    0x73:()=>H[0x72](),
-    0x74:()=>{const old=k.pgifHandler|0;k.pgifHandler=arg(0)>>>0;ret(old);},
-    0x75:()=>{
+    0x71:()=>{k.imr=cpu.get64(4);if(typeof GS!=='undefined')GS.imr=Number(k.imr&0xFFFFFFFFn);ret(0);},
+    0x72:()=>cpu.set64(2,k.imr),
+    0x73:()=>{
       if(arg(0)){k.vsFlag1=arg(0)>>>0;k.vsFlag2=arg(1)>>>0;return ret(0);}
       k.vsync++;if(k.onVSync)k.onVSync(k.vsync);wakeByVSync();ret(0);
     },
-    0x76:()=>{
+    0x74:()=>{
       const n=cpu.get(4),old=userSys[n]|0;
       userSys[n]=cpu.get(5)>>>0;
       cpu.write32(0x80000300,0x24037FFF);cpu.write32(0x80000304,0x0000000C);cpu.write32(0x80000308,0);
       ret(old);
     },
-    0x77:()=>ret(0),
-    0x78:()=>ret(0),
-    0x79:()=>{
+    0x75:()=>ret(0),
+    0x76:()=>ret(0),
+    0x77:()=>{
       const id=k.nextId++;
       k.sifDma.set(id,{addr:arg(0),count:arg(1),done:true});ret(id);
     },
-    0x7A:()=>ret(0),
-    0x7B:()=>{k.sifRegs[arg(0)]=arg(1)|0;ret(0);},
-    0x7C:()=>ret(k.sifRegs[arg(0)]|0),
-    0x7D:()=>{cpu.halted=true;log('  ExecOSD: terminando');ret(0);},
-    0x7E:()=>ret(-1),
-    0x7F:()=>ret(0),
-    0x80:()=>ret(0),
-    0x81:()=>ret(RAM_SIZE),
+    0x78:()=>ret(0),
+    0x79:()=>{k.sifRegs[arg(0)]=arg(1)|0;ret(0);},
+    0x7A:()=>ret(k.sifRegs[arg(0)]|0),
+    0x7B:()=>{cpu.halted=true;log('  ExecOSD: terminando');ret(0);},
+    0x7C:()=>ret(-1),
+    0x7D:()=>ret(0),
+    0x7E:()=>ret(0),
+    0x7F:()=>ret(RAM_SIZE),
   };
 
   const INT_STACK=0x7F000,intc=[];
@@ -492,13 +490,13 @@ function createKernel(cpu,log){
   }
 
   return{
-    handler,HW,DMAC,schedule,version:'v12.4',
+    handler,HW,DMAC,schedule,version:'v12.5',
     reset(){
       Object.assign(k,{sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
         intr:0,intrMask:0,dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
         vif0Stat:0,vif1Stat:0,gifStat:0,sifMscom:0,sifSmcom:0,sifMsflg:0,sifSmflg:0,
-        sifCtrl:0,pgifHandler:0,vsync:0,osd:0x34010});
-      k.sifRegs={};
+        sifCtrl:0,vsync:0,osd:0x34010});
+      k.sifRegs={4:0x20000};
       k.semas.clear();k.threads.clear();k.sifDma.clear();
       userRet.length=0;intc.length=0;k.nextVSync=0;k.idle=false;k.inIntr=false;
       k.vsFlag1=k.vsFlag2=0;for(const n in userSys)delete userSys[n];
