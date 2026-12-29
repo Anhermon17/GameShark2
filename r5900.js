@@ -10,10 +10,13 @@ class R5900 {
   constructor() {
     this.ram = new Uint8Array(RAM_SIZE);
     this.dv = new DataView(this.ram.buffer);
+    this.ram32 = new Uint32Array(this.ram.buffer);
     this.bios = new Uint8Array(BIOS_SIZE);
     this.biosDv = new DataView(this.bios.buffer);
+    this.bios32 = new Uint32Array(this.bios.buffer);
     this.hw = new Uint8Array(HW_SIZE);
     this.hwDv = new DataView(this.hw.buffer);
+    this.hw32 = new Uint32Array(this.hw.buffer);
     this.gpr = new Uint32Array(32 * 4);
     this.fpr = new Float32Array(32);
     this.fpi = new Int32Array(this.fpr.buffer);
@@ -84,14 +87,27 @@ class R5900 {
     return r.kind === 'ram' ? this.ram[r.off] : r.kind === 'bios' ? this.bios[r.off] : this.hw[r.off]; }
   read16(addr) { const r = this.region(addr);
     return r.kind === 'ram' ? this.dv.getUint16(r.off, true) : r.kind === 'bios' ? this.biosDv.getUint16(r.off, true) : this.hwDv.getUint16(r.off, true); }
-  read32(addr) { const r = this.region(addr);
-    return r.kind === 'ram' ? this.dv.getUint32(r.off, true) : r.kind === 'bios' ? this.biosDv.getUint32(r.off, true) : this.hwDv.getUint32(r.off, true); }
+  read32(addr) {
+    const a = (addr >>> 0) & 0x1FFFFFFF;
+    if (a < RAM_SIZE && (a & 3) === 0) return this.ram32[a >>> 2];
+    const r = this.region(addr);
+    if ((r.off & 3) === 0) return r.kind === 'ram' ? this.ram32[r.off >>> 2] : r.kind === 'bios' ? this.bios32[r.off >>> 2] : this.hw32[r.off >>> 2];
+    return r.kind === 'ram' ? this.dv.getUint32(r.off, true) : r.kind === 'bios' ? this.biosDv.getUint32(r.off, true) : this.hwDv.getUint32(r.off, true);
+  }
   write8(addr, v)  { const r = this.region(addr);
     if (r.kind === 'ram') this.ram[r.off] = v & 0xFF; else if (r.kind === 'hw') this.hw[r.off] = v & 0xFF; }
   write16(addr, v) { const r = this.region(addr);
     if (r.kind === 'ram') this.dv.setUint16(r.off, v & 0xFFFF, true); else if (r.kind === 'hw') this.hwDv.setUint16(r.off, v & 0xFFFF, true); }
-  write32(addr, v) { const r = this.region(addr);
-    if (r.kind === 'ram') this.dv.setUint32(r.off, v >>> 0, true); else if (r.kind === 'hw') this.hwDv.setUint32(r.off, v >>> 0, true); }
+  write32(addr, v) {
+    const a = (addr >>> 0) & 0x1FFFFFFF;
+    if (a < RAM_SIZE && (a & 3) === 0) { this.ram32[a >>> 2] = v >>> 0; return; }
+    const r = this.region(addr);
+    if (r.kind === 'ram') this.dv.setUint32(r.off, v >>> 0, true);
+    else if (r.kind === 'hw') {
+      if ((r.off & 3) === 0) this.hw32[r.off >>> 2] = v >>> 0;
+      else this.hwDv.setUint32(r.off, v >>> 0, true);
+    }
+  }
 
   phys(addr, size) {
     const r = this.region(addr);
@@ -293,9 +309,7 @@ class R5900 {
         const fn = ins & 0x3F;
         if (fn === 0x18) {
           const epc = (this.cop0[14] >>> 0);
-          if (epc !== 0 && (epc & 0x1FFFFFFF) >= 0x04) {
-            this.npc = epc;
-          }
+          if (epc !== 0 && (epc & 0x1FFFFFFF) >= 0x04) this.npc = epc;
         }
         break;
       }
@@ -307,12 +321,11 @@ class R5900 {
     switch (rs) {
       case 0x00: this.set(rt, this.fpi[rd]); break;
       case 0x02: this.set(rt, rd === 31 ? this.fcr31 : 0); break;
-      case 0x04: { const buf = new ArrayBuffer(4); new DataView(buf).setUint32(0, this.get(rt) >>> 0, true); this.fpr[rd] = new DataView(buf).getFloat32(0, true); break; }
+      case 0x04: this.fpi[rd] = this.get(rt); break;
       case 0x06: if (rd === 31) this.fcr31 = this.get(rt) >>> 0; break;
       case 0x08: {
         const tf = rt & 1;
-        const cond = this.fpcond;
-        const take = (tf && cond) || (!tf && !cond);
+        const take = (tf && this.fpcond) || (!tf && !this.fpcond);
         if (take) this.npc = (pc + 4 + (((ins << 16) >> 16) << 2)) >>> 0;
         else if (rt & 2) this.annul();
         break;
@@ -358,13 +371,11 @@ class R5900 {
       case 0x08: break;
       case 0x10: {
         const fn = ins & 0x3F;
-        if (fn === 0x38) {
+        if (fn === 0x38 && VU0.mem) {
           const addr = this.get(4) >>> 0;
-          if (VU0.mem) {
-            const micro = [];
-            for (let i = 0; i < 128; i++) micro.push(VU0.memRead(addr + i * 4, 4));
-            this.execVUMicro(micro);
-          }
+          const micro = [];
+          for (let i = 0; i < 128; i++) micro.push(VU0.memRead(addr + i * 4, 4));
+          this.execVUMicro(micro);
         }
         break;
       }
