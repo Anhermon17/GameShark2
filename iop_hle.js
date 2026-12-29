@@ -1,35 +1,151 @@
-// iop_hle.js — IOP simulado (SIF RPC): responde a las llamadas sin ejecutar el segundo procesador.
+// iop_hle.js — IOP simulado (SIF RPC) v13 robusto para juegos
 // Uso: cpu.syscall = attachIOP(cpu, kernel, log);
+// Requiere cdvd.js cargado antes para leer archivos de la ISO.
 function attachIOP(cpu, kernel, log) {
   const CMD = { BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
-  const NAMES = { 0x80000001: 'fileio', 0x80000003: 'iopheap', 0x80000006: 'loadfile', 0x80000100: 'pad',
-    0x80000101: 'pad2', 0x80000400: 'mcserv', 0x80000592: 'cdvd', 0x80000593: 'cdvd-s', 0x80000595: 'cdvd-n' };
+  const NAMES = {
+    0x80000001: 'fileio', 0x80000003: 'iopheap', 0x80000006: 'loadfile',
+    0x80000100: 'pad', 0x80000101: 'pad2', 0x8000011F: 'pad2',
+    0x80000400: 'mcserv', 0x80000401: 'mcserv',
+    0x80000592: 'cdvd', 0x80000593: 'cdvd-s', 0x80000595: 'cdvd-n',
+    0x80000597: 'cdvd', 0x8000059A: 'cdvd',
+  };
   const sids = new Map(), seen = new Set();
-  let modId = 1, heap = 0x100000, text = '';
-  const rd = (a) => cpu.read32(a >>> 0) >>> 0, wr = (a, v) => cpu.write32(a >>> 0, v >>> 0);
+  const fds = new Map(); // fd -> {data:Uint8Array, pos, name}
+  let modId = 1, heap = 0x100000, text = '', nextFd = 3;
+
+  const rd = (a) => cpu.read32(a >>> 0) >>> 0;
+  const wr = (a, v) => cpu.write32(a >>> 0, v >>> 0);
   const once = (key, msg) => { if (!seen.has(key)) { seen.add(key); log('[IOP] ' + msg); } };
 
-  // Respuesta de cada servicio: devuelve el primer word del búfer de recepción
-  function service(sid, fn, send) {
-    if (sid === 0x80000006) return modId++;               // cargar módulo IRX: id válido
-    if (sid === 0x80000003) return fn === 1 ? (heap += 0x10000) : 0; // memoria del IOP
-    if (sid === 0x80000001) {                             // archivos
-      if (fn === 3 && send && rd(send) === 1) {           // write(1, ...) = consola
-        const p = rd(send + 4), n = Math.min(rd(send + 8), 512);
-        for (let i = 0; i < n; i++) text += String.fromCharCode(cpu.read8(p + i));
-        const lines = text.split('\n'); text = lines.pop();
-        lines.forEach((l) => log('[tty] ' + l));
+  function readString(ptr, max = 256) {
+    let s = '';
+    for (let i = 0; i < max; i++) {
+      const ch = cpu.read8(ptr + i);
+      if (!ch) break;
+      s += String.fromCharCode(ch);
+    }
+    return s;
+  }
+  function writeBytes(ptr, bytes, offset = 0, count = bytes.length) {
+    for (let i = 0; i < count; i++) cpu.write8(ptr + i, bytes[offset + i] || 0);
+  }
+
+  // Devuelve un número, o escribe directo en recv si necesita más datos
+  function service(sid, fn, send, recv, recvSize) {
+    sid = sid >>> 0;
+
+    // loadfile: cargar módulo IRX
+    if (sid === 0x80000006) {
+      if (send) once('mod', 'cargando módulo: ' + readString(rd(send) || send));
+      return modId++;
+    }
+
+    // iopheap
+    if (sid === 0x80000003) {
+      if (fn === 1) { const size = send ? rd(send) : 0x10000; const p = heap; heap += (size + 0xFFFF) & ~0xFFFF; return p; }
+      return 0;
+    }
+
+    // fileio
+    if (sid === 0x80000001) {
+      // fn: 0 open, 1 close, 2 read, 3 write, 4 lseek, 9 dopen, 10 dclose, 11 dread, 12 getstat
+      if (fn === 0) { // open(nombre, flags)
+        const namePtr = send ? rd(send) : 0;
+        const name = namePtr ? readString(namePtr) : '';
+        log('[IOP] fileio open: ' + name);
+        if (/^(tty|host):/i.test(name)) {
+          const fd = nextFd++; fds.set(fd, { data: new Uint8Array(0), pos: 0, name }); return fd;
+        }
+        if (typeof CDVD !== 'undefined' && CDVD.loaded) {
+          const data = CDVD.readFile(name);
+          if (data) {
+            const fd = nextFd++;
+            fds.set(fd, { data: data.slice(), pos: 0, name });
+            log('[IOP]   -> fd ' + fd + ', ' + data.length + ' bytes');
+            return fd;
+          }
+        }
+        log('[IOP]   -> no encontrado');
+        return -19; // ENODEV / no existe, como en tu versión
+      }
+      if (fn === 1) { // close(fd)
+        const fd = send ? rd(send) : 0; fds.delete(fd); return 0;
+      }
+      if (fn === 2) { // read(fd, buf, size)
+        const fd = rd(send), buf = rd(send + 4), size = rd(send + 8);
+        const f = fds.get(fd);
+        if (!f || !buf) return -19;
+        const n = Math.max(0, Math.min(size, f.data.length - f.pos));
+        writeBytes(buf, f.data, f.pos, n);
+        f.pos += n;
         return n;
       }
-      return fn === 0 || fn === 9 ? -19 : 0;              // open/dopen: sin dispositivo
+      if (fn === 3) { // write(fd, buf, size)
+        const fd = rd(send), p = rd(send + 4), n = Math.min(rd(send + 8), 4096);
+        if (fd === 1 || fd === 2) {
+          for (let i = 0; i < n; i++) text += String.fromCharCode(cpu.read8(p + i));
+          const lines = text.split('\n'); text = lines.pop();
+          lines.forEach((l) => { if (l.trim()) log('[tty] ' + l); });
+        }
+        return n;
+      }
+      if (fn === 4) { // lseek(fd, offset, whence)
+        const fd = rd(send), off = rd(send + 4) | 0, whence = rd(send + 8);
+        const f = fds.get(fd); if (!f) return -19;
+        if (whence === 0) f.pos = off;
+        else if (whence === 1) f.pos += off;
+        else if (whence === 2) f.pos = f.data.length + off;
+        f.pos = Math.max(0, Math.min(f.pos, f.data.length));
+        return f.pos;
+      }
+      if (fn === 12) { // getstat(nombre, buf)
+        const name = readString(rd(send));
+        const data = (typeof CDVD !== 'undefined' && CDVD.loaded) ? CDVD.readFile(name) : null;
+        if (!data) return -19;
+        const buf = rd(send + 4);
+        if (buf) { wr(buf + 0, 0x4000); wr(buf + 4, data.length); } // mode, size aprox.
+        return 0;
+      }
+      if (fn === 9 || fn === 10 || fn === 11) return fn === 9 ? -19 : 0; // dopen/dclose/dread
+      return 0;
     }
-    if (sid === 0x80000100 || sid === 0x80000101) return 1;
+
+    // pad / pad2
+    if (sid >= 0x80000100 && sid <= 0x8000011F) {
+      // La mayoría de juegos solo necesitan que responda OK y datos en cero.
+      // El mando real ya lo inyectas por el buzón 0x400 en kernel_v12.js
+      return 1;
+    }
+
+    // mcserv: memory card simulada vacía pero presente
+    if (sid === 0x80000400 || sid === 0x80000401) {
+      // fn comunes: getInfo, open, close, read, write, getDir
+      // Devolver 0 = OK evita que el juego se quede esperando la tarjeta.
+      // Si pide info en recv, dejar type=2 (PS2), free grande, format=1
+      if (recv && recvSize >= 16) {
+        wr(recv + 4, 2);       // type
+        wr(recv + 8, 7000);    // free KB aprox.
+        wr(recv + 12, 1);      // format
+      }
+      return 0;
+    }
+
+    // cdvd
+    if (sid >= 0x80000590 && sid <= 0x800005FF) {
+      once('cdvd' + fn, 'cdvd #' + fn);
+      // Respuestas seguras: disco listo, tipo DVD, sin error.
+      // Los juegos que leen por fileio ya funcionan por la rama de arriba.
+      if (recv && recvSize >= 8) { wr(recv + 4, 0x14); } // tipo de disco aprox. DVD
+      return 1;
+    }
+
+    once('unk' + sid + ':' + fn, 'servicio desconocido ' + (NAMES[sid] || '0x' + hex(sid)) + ' #' + fn + ' -> 0');
     return 0;
   }
 
-  // Sustituye a la interrupción SIF0: deja el resultado y despierta al que espera
   function finish(c, pkt, client) {
-    wr(pkt + 16, 0);                                      // libera el paquete
+    wr(pkt + 16, 0);
     const sema = rd(client + 8);
     if (sema | 0) {
       const v1 = c.get(3), a0 = c.get(4);
@@ -41,7 +157,7 @@ function attachIOP(cpu, kernel, log) {
   function command(c, pkt, send) {
     const cid = rd(pkt + 8), client = rd(pkt + 28);
     if (cid === CMD.BIND) {
-      const sid = rd(pkt + 32);
+      const sid = rd(pkt + 32) >>> 0;
       sids.set(client, sid);
       if (!NAMES[sid]) log('[IOP] paquete: ' + Array.from({ length: 14 }, (_, i) => hex(rd(pkt + i * 4))).join(' '));
       once('b' + sid, 'conectado: ' + (NAMES[sid] || '0x' + hex(sid)));
@@ -49,9 +165,14 @@ function attachIOP(cpu, kernel, log) {
     } else if (cid === CMD.CALL) {
       const sid = sids.get(client), fn = rd(pkt + 32), recv = rd(pkt + 40), size = rd(pkt + 44);
       once('c' + sid + ':' + fn, 'llamada ' + (NAMES[sid] || '0x' + hex(sid >>> 0)) + ' #' + fn);
-      if ((sid >>> 0) >= 0x80000100 && (sid >>> 0) <= 0x8000011F) once('p' + fn, 'mando #' + fn + ' envía: ' + Array.from({ length: 8 }, (_, i) => hex(rd(send + i * 4))).join(' '));
-      const result = service(sid, fn, send);
       for (let i = 0; i < size && recv; i += 4) wr(recv + i, 0);
+      let result = 0;
+      try {
+        result = service(sid, fn, send, recv, size);
+      } catch (e) {
+        log('[IOP] ERROR en ' + (NAMES[sid] || hex(sid >>> 0)) + ' #' + fn + ': ' + e.message);
+        result = -1;
+      }
       if (recv && size >= 4) wr(recv, result);
     } else if (cid !== CMD.RDATA) return;
     finish(c, pkt, client);
@@ -59,12 +180,12 @@ function attachIOP(cpu, kernel, log) {
 
   return (c) => {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
-    if (n === 0x7A && a0 === 0x80000002) return c.set(2, 1); // RPC ya inicializado
-    if (n === 0x6E) return;                                // SetOsdConfigParam2
+    if (n === 0x7A && a0 === 0x80000002) return c.set(2, 1);
+    if (n === 0x6E) return;
     if (n === 0x04) log('[IOP] el programa llamó a Exit(' + c.get(4) + ')');
-    if (n === 0x76) return c.set(2, -1);                   // SifDmaStat: transferencia terminada
+    if (n === 0x76) return c.set(2, -1);
     if (n === 0x6F) { for (let i = 0; i < c.get(5); i++) c.write8(a0 + i, 0); return c.set(2, 0); }
-    if (n === 0x77) {                                      // SifSetDma(lista, cantidad)
+    if (n === 0x77) {
       const count = c.get(5);
       let data = 0;
       for (let i = 0; i < count; i++) {
@@ -73,7 +194,7 @@ function attachIOP(cpu, kernel, log) {
         else data = src;
       }
     }
-    try { kernel.handler(c); } catch (e) { // syscall desconocida: avisar y seguir
+    try { kernel.handler(c); } catch (e) {
       if (!/Syscall sin implementar/.test(e.message)) throw e;
       once('s' + n, 'syscall 0x' + n.toString(16) + ' ignorada (devuelve 0)'); c.set(2, 0);
     }
