@@ -1,4 +1,4 @@
-// iop_hle.js — IOP simulado (SIF RPC) v13 robusto para juegos
+// iop_hle.js — IOP simulado (SIF RPC) v14: header RPC en pkt+4
 // Uso: cpu.syscall = attachIOP(cpu, kernel, log);
 // Requiere cdvd.js cargado antes para leer archivos de la ISO.
 function attachIOP(cpu, kernel, log) {
@@ -11,8 +11,8 @@ function attachIOP(cpu, kernel, log) {
     0x80000597: 'cdvd', 0x8000059A: 'cdvd',
   };
   const sids = new Map(), seen = new Set();
-  const fds = new Map(); // fd -> {data:Uint8Array, pos, name}
-  let modId = 1, heap = 0x100000, text = '', nextFd = 3;
+  const fds = new Map();
+  let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0;
 
   const rd = (a) => cpu.read32(a >>> 0) >>> 0;
   const wr = (a, v) => cpu.write32(a >>> 0, v >>> 0);
@@ -31,26 +31,18 @@ function attachIOP(cpu, kernel, log) {
     for (let i = 0; i < count; i++) cpu.write8(ptr + i, bytes[offset + i] || 0);
   }
 
-  // Devuelve un número, o escribe directo en recv si necesita más datos
   function service(sid, fn, send, recv, recvSize) {
     sid = sid >>> 0;
-
-    // loadfile: cargar módulo IRX
     if (sid === 0x80000006) {
       if (send) once('mod', 'cargando módulo: ' + readString(rd(send) || send));
       return modId++;
     }
-
-    // iopheap
     if (sid === 0x80000003) {
       if (fn === 1) { const size = send ? rd(send) : 0x10000; const p = heap; heap += (size + 0xFFFF) & ~0xFFFF; return p; }
       return 0;
     }
-
-    // fileio
     if (sid === 0x80000001) {
-      // fn: 0 open, 1 close, 2 read, 3 write, 4 lseek, 9 dopen, 10 dclose, 11 dread, 12 getstat
-      if (fn === 0) { // open(nombre, flags)
+      if (fn === 0) {
         const namePtr = send ? rd(send) : 0;
         const name = namePtr ? readString(namePtr) : '';
         log('[IOP] fileio open: ' + name);
@@ -67,12 +59,10 @@ function attachIOP(cpu, kernel, log) {
           }
         }
         log('[IOP]   -> no encontrado');
-        return -19; // ENODEV / no existe, como en tu versión
+        return -19;
       }
-      if (fn === 1) { // close(fd)
-        const fd = send ? rd(send) : 0; fds.delete(fd); return 0;
-      }
-      if (fn === 2) { // read(fd, buf, size)
+      if (fn === 1) { const fd = send ? rd(send) : 0; fds.delete(fd); return 0; }
+      if (fn === 2) {
         const fd = rd(send), buf = rd(send + 4), size = rd(send + 8);
         const f = fds.get(fd);
         if (!f || !buf) return -19;
@@ -81,7 +71,7 @@ function attachIOP(cpu, kernel, log) {
         f.pos += n;
         return n;
       }
-      if (fn === 3) { // write(fd, buf, size)
+      if (fn === 3) {
         const fd = rd(send), p = rd(send + 4), n = Math.min(rd(send + 8), 4096);
         if (fd === 1 || fd === 2) {
           for (let i = 0; i < n; i++) text += String.fromCharCode(cpu.read8(p + i));
@@ -90,7 +80,7 @@ function attachIOP(cpu, kernel, log) {
         }
         return n;
       }
-      if (fn === 4) { // lseek(fd, offset, whence)
+      if (fn === 4) {
         const fd = rd(send), off = rd(send + 4) | 0, whence = rd(send + 8);
         const f = fds.get(fd); if (!f) return -19;
         if (whence === 0) f.pos = off;
@@ -99,71 +89,64 @@ function attachIOP(cpu, kernel, log) {
         f.pos = Math.max(0, Math.min(f.pos, f.data.length));
         return f.pos;
       }
-      if (fn === 12) { // getstat(nombre, buf)
+      if (fn === 12) {
         const name = readString(rd(send));
         const data = (typeof CDVD !== 'undefined' && CDVD.loaded) ? CDVD.readFile(name) : null;
         if (!data) return -19;
         const buf = rd(send + 4);
-        if (buf) { wr(buf + 0, 0x4000); wr(buf + 4, data.length); } // mode, size aprox.
+        if (buf) { wr(buf + 0, 0x4000); wr(buf + 4, data.length); }
         return 0;
       }
-      if (fn === 9 || fn === 10 || fn === 11) return fn === 9 ? -19 : 0; // dopen/dclose/dread
+      if (fn === 9 || fn === 10 || fn === 11) return fn === 9 ? -19 : 0;
       return 0;
     }
-
-    // pad / pad2
-    if (sid >= 0x80000100 && sid <= 0x8000011F) {
-      // La mayoría de juegos solo necesitan que responda OK y datos en cero.
-      // El mando real ya lo inyectas por el buzón 0x400 en kernel_v12.js
-      return 1;
-    }
-
-    // mcserv: memory card simulada vacía pero presente
+    if (sid >= 0x80000100 && sid <= 0x8000011F) return 1;
     if (sid === 0x80000400 || sid === 0x80000401) {
-      // fn comunes: getInfo, open, close, read, write, getDir
-      // Devolver 0 = OK evita que el juego se quede esperando la tarjeta.
-      // Si pide info en recv, dejar type=2 (PS2), free grande, format=1
       if (recv && recvSize >= 16) {
-        wr(recv + 4, 2);       // type
-        wr(recv + 8, 7000);    // free KB aprox.
-        wr(recv + 12, 1);      // format
+        wr(recv + 4, 2);
+        wr(recv + 8, 7000);
+        wr(recv + 12, 1);
       }
       return 0;
     }
-
-    // cdvd
     if (sid >= 0x80000590 && sid <= 0x800005FF) {
       once('cdvd' + fn, 'cdvd #' + fn);
-      // Respuestas seguras: disco listo, tipo DVD, sin error.
-      // Los juegos que leen por fileio ya funcionan por la rama de arriba.
-      if (recv && recvSize >= 8) { wr(recv + 4, 0x14); } // tipo de disco aprox. DVD
+      if (recv && recvSize >= 8) { wr(recv + 4, 0x14); }
       return 1;
     }
-
     once('unk' + sid + ':' + fn, 'servicio desconocido ' + (NAMES[sid] || '0x' + hex(sid)) + ' #' + fn + ' -> 0');
     return 0;
   }
 
   function finish(c, pkt, client) {
-    wr(pkt + 16, 0);
-    const sema = rd(client + 8);
-    if (sema | 0) {
+    wr(pkt, 0); // psend = 0: paquete completado
+    const sema = client ? rd(client + 8) : 0;
+    if ((sema | 0) > 0) {
       const v1 = c.get(3), a0 = c.get(4);
-      if ((sema | 0) > 0) { c.set(3, -0x43); c.set(4, sema); kernel.handler(c); }
+      c.set(3, -0x43); c.set(4, sema); kernel.handler(c);
       c.set(3, v1); c.set(4, a0);
     }
   }
 
   function command(c, pkt, send) {
-    const cid = rd(pkt + 8), client = rd(pkt + 28);
+    // Layout estándar: header {psend, command, size, reserved}
+    // bind: {header, client, sid}   call: {header, client, fn, sendSize, recv, recvSize, ...}
+    // Layout viejo de este proyecto: command en +8, client en +28, sid/fn en +32
+    const std = [CMD.BIND, CMD.CALL, CMD.RDATA].includes(rd(pkt + 4));
+    const cid = std ? rd(pkt + 4) : rd(pkt + 8);
+    const client = std ? rd(pkt + 16) : rd(pkt + 28);
     if (cid === CMD.BIND) {
-      const sid = rd(pkt + 32) >>> 0;
+      const sid = (std ? rd(pkt + 20) : rd(pkt + 32)) >>> 0;
       sids.set(client, sid);
-      if (!NAMES[sid]) log('[IOP] paquete: ' + Array.from({ length: 14 }, (_, i) => hex(rd(pkt + i * 4))).join(' '));
-      once('b' + sid, 'conectado: ' + (NAMES[sid] || '0x' + hex(sid)));
+      once('b' + sid, 'conectado: ' + (NAMES[sid] || '0x' + hex(sid)) + ' client=0x' + hex(client));
+      // SifRpcClientData: server en +36 aprox.; escribir en varias posiciones conocidas
       wr(client + 36, 0x1000 + sids.size); wr(client + 20, 0x2000); wr(client + 24, 0x3000);
+      wr(client + 16, 0x1000 + sids.size);
     } else if (cid === CMD.CALL) {
-      const sid = sids.get(client), fn = rd(pkt + 32), recv = rd(pkt + 40), size = rd(pkt + 44);
+      const sid = sids.get(client);
+      const fn = std ? rd(pkt + 20) : rd(pkt + 32);
+      const recv = std ? rd(pkt + 28) : rd(pkt + 40);
+      const size = std ? rd(pkt + 32) : rd(pkt + 44);
       once('c' + sid + ':' + fn, 'llamada ' + (NAMES[sid] || '0x' + hex(sid >>> 0)) + ' #' + fn);
       for (let i = 0; i < size && recv; i += 4) wr(recv + i, 0);
       let result = 0;
@@ -189,8 +172,16 @@ function attachIOP(cpu, kernel, log) {
       const count = c.get(5);
       let data = 0;
       for (let i = 0; i < count; i++) {
-        const src = rd(a0 + i * 16), cid = rd(src + 8);
-        if (cid === CMD.BIND || cid === CMD.CALL || cid === CMD.RDATA) command(c, src, data);
+        const src = rd(a0 + i * 16);
+        if (dmaLog < 12) {
+          dmaLog++;
+          log('[IOP] SifSetDma desc src=0x' + hex(src) + ' dst=0x' + hex(rd(a0 + i * 16 + 4)) +
+              ' size=' + rd(a0 + i * 16 + 8) + ' pkt: ' +
+              Array.from({ length: 10 }, (_, j) => hex(rd(src + j * 4))).join(' '));
+        }
+        const cid4 = rd(src + 4), cid8 = rd(src + 8);
+        if ([CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid4) ||
+            [CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid8)) command(c, src, data);
         else data = src;
       }
     }
