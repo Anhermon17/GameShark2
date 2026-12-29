@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 13.3: dump PC</title>
+<title>Emulador de PS2 — Hito 13.4: dump caller</title>
 <style>
   :root{--bg:#0a1024;--panel:#111a3b;--line:#26356b;--text:#e8ecff;--muted:#a3aedb;--accent:#6c8cff;color-scheme:dark}
   *{box-sizing:border-box}body{margin:0;padding:16px 12px 48px;background:var(--bg);color:var(--text);font:14px/1.5 ui-sans-serif,system-ui,sans-serif}
@@ -26,7 +26,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
 <h1>Emulador de PS2 desde cero</h1>
-<p>Hito 13.3: dump del PC donde espera el juego.</p>
+<p>Hito 13.4: dump del caller donde espera el juego.</p>
 <div class="row">
 <button class="btn primary" id="testtex">Textura</button>
 <button class="btn" id="testvif">VIF→VU1→GS</button>
@@ -63,22 +63,22 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=133"></script>
-<script src="ps2_mmi.js?v=133"></script>
-<script src="vu_v12.js?v=133"></script>
-<script src="kernel_v12.js?v=133"></script>
-<script src="gs.js?v=133"></script>
-<script src="hardware.js?v=133"></script>
-<script src="iop_hle.js?v=133"></script>
-<script src="cdvd.js?v=133"></script>
-<script src="input.js?v=133"></script>
+<script src="r5900.js?v=134"></script>
+<script src="ps2_mmi.js?v=134"></script>
+<script src="vu_v12.js?v=134"></script>
+<script src="kernel_v12.js?v=134"></script>
+<script src="gs.js?v=134"></script>
+<script src="hardware.js?v=134"></script>
+<script src="iop_hle.js?v=134"></script>
+<script src="cdvd.js?v=134"></script>
+<script src="input.js?v=134"></script>
 <script>
-const cpu=new R5900(), $=(id)=>document.getElementById(id), diagEl=$('diag'), pad=new PS2Hardware();
+const cpu=new R5900(),$=(id)=>document.getElementById(id),diagEl=$('diag'),pad=new PS2Hardware();
 const log=(t)=>{$('out').textContent+=t+'\n';$('out').scrollTop=1e9;diagEl.textContent+=t+'\n';diagEl.scrollTop=1e9;};
 const kernel=createKernel(cpu,log);
 cpu.syscall=attachIOP(cpu,kernel,log);
 VU0.init(false,log);VU1.init(true,log);GS.init($('canvas'),log);
-log('[index] v13.3 dump PC');
+log('[index] v13.4 dump caller');
 const origRead32=cpu.read32.bind(cpu);
 cpu.read32=function(addr){
   if((addr&0x1FFFFFFF)===0x1F801040)return pad.getPadButtonsMask()&0xFFFF;
@@ -129,13 +129,11 @@ function setupTest(){
   $('out').textContent='';$('diag').textContent='';
 }
 let programLoaded=false;
-
 $('iso').addEventListener('change',async(e)=>{
   const f=e.target.files[0];if(!f)return;
   try{
     log('=== Cargando ISO: '+f.name+' ('+(f.size/1024/1024).toFixed(1)+' MB) ===');
-    await CDVD.loadISO(f,log);
-    await CDVD.loadBootELF(cpu);
+    await CDVD.loadISO(f,log);await CDVD.loadBootELF(cpu);
     kernel.reset();GS.resetState();GS.framebuffer.fill(0xFF000000);GS.present();
     programLoaded=true;log('Juego listo. Pulsa Ejecutar.');show();
   }catch(err){log('ERROR cargando ISO: '+err.message);}
@@ -158,15 +156,26 @@ $('bios').addEventListener('change',async(e)=>{
 });
 
 let running=false,frameCount=0,lastWatch=0,dumpedPc=0;
+function dumpCode(label,center,before,after){
+  log('[dump] '+label+' 0x'+hex(center));
+  for(let off=-before;off<=after;off+=4){
+    const a=(center+off)>>>0;let ins=0;
+    try{ins=cpu.read32(a);}catch(e){}
+    log('[dump] '+(off===0?'->':'  ')+' 0x'+hex(a)+': 0x'+hex(ins));
+  }
+}
 function dumpAroundPc(){
   if(dumpedPc===cpu.pc)return;
   dumpedPc=cpu.pc;
   log('[dump] pc=0x'+hex(cpu.pc)+' ra=0x'+hex(cpu.get(31))+' sp=0x'+hex(cpu.get(29)));
   log('[dump] regs '+REG_NAMES.map((n,i)=>n+'='+hex(cpu.get(i))).join(' '));
-  for(let off=-32;off<=32;off+=4){
-    const a=(cpu.pc+off)>>>0;
-    let ins=0;try{ins=cpu.read32(a);}catch(e){}
-    log('[dump] '+(off===0?'->':'  ')+' 0x'+hex(a)+': 0x'+hex(ins));
+  log('[dump] fpr '+[...cpu.fpr].map((v,i)=>'f'+i+'='+v).join(' '));
+  dumpCode('pc',cpu.pc,64,32);
+  dumpCode('ra',cpu.get(31)>>>0,96,32);
+  const sp=cpu.get(29)>>>0;
+  for(let off=0;off<128;off+=16){
+    const w=[0,4,8,12].map(o=>{try{return hex(cpu.read32(sp+off+o));}catch(e){return '????????';}});
+    log('[dump] stack+0x'+off.toString(16)+': '+w.join(' '));
   }
 }
 function runFrame(){
@@ -180,9 +189,9 @@ function runFrame(){
   if(performance.now()-lastWatch>2000){
     lastWatch=performance.now();
     const st=kernel.state();
-    const th=[...st.threads.values()].map(t=>t.id+':'+t.status).join(',');
     log('[watch] pc=0x'+hex(cpu.pc)+' steps='+cpu.steps+' vsync='+st.vsync+
-        ' hilos='+th+' semas='+[...st.semas.entries()].map(([id,s])=>id+':'+s.count).join(',')+
+        ' hilos='+[...st.threads.values()].map(t=>t.id+':'+t.status).join(',')+
+        ' semas='+[...st.semas.entries()].map(([id,s])=>id+':'+s.count).join(',')+
         ' prim='+GS.primType);
     dumpAroundPc();
   }
@@ -202,7 +211,7 @@ $('reset').addEventListener('click',()=>{
   $('out').textContent='';show();
 });
 $('copylog').addEventListener('click',async()=>{
-  const lines=diagEl.textContent.trim().split('\n').slice(-80).join('\n');
+  const lines=diagEl.textContent.trim().split('\n').slice(-120).join('\n');
   try{await navigator.clipboard.writeText(lines);log('[log copiado]');}
   catch(e){log('[no se pudo copiar]');}
 });
