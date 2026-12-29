@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 13: ISO + SYSTEM.CNF</title>
+<title>Emulador de PS2 — Hito 13.1: ISO por streaming</title>
 <style>
   :root { --bg:#0a1024; --panel:#111a3b; --line:#26356b; --text:#e8ecff; --muted:#a3aedb; --accent:#6c8cff; color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -32,7 +32,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
   <h1>Emulador de PS2 desde cero</h1>
-  <p>Hito 13: ISO9660 + SYSTEM.CNF + arranque de juego. Hito 12.2: ELF sintético + GS mejorado.</p>
+  <p>Hito 13.1: ISO por streaming + SYSTEM.CNF + arranque de juego.</p>
   <div class="row">
     <button class="btn primary" id="testtex" type="button">Textura</button>
     <button class="btn" id="testvif" type="button">VIF→VU1→GS</button>
@@ -158,9 +158,8 @@
     const f = e.target.files[0]; if (!f) return;
     try {
       log('=== Cargando ISO: ' + f.name + ' (' + (f.size/1024/1024).toFixed(1) + ' MB) ===');
-      const buf = await f.arrayBuffer();
-      CDVD.loadISO(buf, log);
-      CDVD.loadBootELF(cpu);
+      await CDVD.loadISO(f, log);
+      await CDVD.loadBootELF(cpu);
       kernel.reset(); GS.resetState(); GS.framebuffer.fill(0xFF000000); GS.present();
       programLoaded = true;
       log('Juego listo. Pulsa Ejecutar.');
