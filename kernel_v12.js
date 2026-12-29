@@ -1,4 +1,4 @@
-// Kernel HLE v12.5 — SifGetReg con bit listo + semas + DMAC + VSync
+// Kernel HLE v12.6 — SifGetReg 0x60000 + semas + DMAC + VSync
 const SYSCALL_NAMES = {
   0x01:'ResetEE',0x02:'SetGsCrt',0x04:'Exit',0x06:'LoadExecPS2',0x07:'ExecPS2',
   0x10:'AddIntcHandler',0x11:'RemoveIntcHandler',0x12:'AddDmacHandler',0x13:'RemoveDmacHandler',
@@ -11,9 +11,7 @@ const SYSCALL_NAMES = {
   0x3C:'InitMainThread',0x3D:'InitHeap',0x3E:'EndOfHeap',
   0x40:'CreateSema',0x41:'DeleteSema',0x42:'SignalSema',0x43:'iSignalSema',
   0x44:'WaitSema',0x45:'PollSema',0x46:'iPollSema',
-  0x4A:'SetOsdConfigParam',0x4B:'GetOsdConfigParam',
-  0x5B:'GetEntryAddress',
-  0x64:'FlushCache',
+  0x4A:'SetOsdConfigParam',0x4B:'GetOsdConfigParam',0x5B:'GetEntryAddress',0x64:'FlushCache',
   0x70:'GsGetIMR',0x71:'GsPutIMR',0x72:'iGsGetIMR',0x73:'SetVSyncFlag',
   0x74:'SetSyscall',0x75:'_print',
   0x76:'SifDmaStat',0x77:'SifSetDma',0x78:'SifSetDChain',0x79:'SifSetReg',0x7A:'SifGetReg',
@@ -36,7 +34,7 @@ const CHCR={DIR_FROMMEM:1,MOD_NORMAL:0,MOD_CHAIN:1,MOD_ILEAVE:2,STR:1<<8};
 const TH={RUN:0,READY:1,WAIT:2,SLEEP:3,SUSP:4,ZOMBIE:5};
 
 function createKernel(cpu,log){
-  log('[kernel_v12.5 — SifGetReg listo]');
+  log('[kernel_v12.6 — SifGetReg 0x60000]');
   const k={
     sp:0,heapEnd:0,imr:0n,nextId:1,semas:new Map(),threads:new Map(),
     mainThreadId:1,currentThread:1,intr:0,intrMask:0,
@@ -44,7 +42,7 @@ function createKernel(cpu,log){
     dmacCh:Array.from({length:10},()=>({chcr:0,madr:0,qwc:0,tadr:0,asr0:0,asr1:0,active:false,chainStack:[]})),
     dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
     vif0Stat:0,vif1Stat:0,gifStat:0,sifMscom:0,sifSmcom:0,sifMsflg:0,sifSmflg:0,sifCtrl:0,
-    sifRegs:{4:0x20000},
+    sifRegs:{4:0x60000},
     vsync:0,onVSync:null,stepsPerVSync:200000,padProvider:null,nextVSync:0,
     idle:false,idleTicks:0,inIntr:false,vsFlag1:0,vsFlag2:0,sifDma:new Map(),osd:0x34010,
   };
@@ -428,7 +426,7 @@ function createKernel(cpu,log){
       k.sifDma.set(id,{addr:arg(0),count:arg(1),done:true});ret(id);
     },
     0x78:()=>ret(0),
-    0x79:()=>{k.sifRegs[arg(0)]=arg(1)|0;ret(0);},
+    0x79:()=>{k.sifRegs[arg(0)]=(k.sifRegs[arg(0)]|0)|arg(1);ret(0);},
     0x7A:()=>ret(k.sifRegs[arg(0)]|0),
     0x7B:()=>{cpu.halted=true;log('  ExecOSD: terminando');ret(0);},
     0x7C:()=>ret(-1),
@@ -490,13 +488,13 @@ function createKernel(cpu,log){
   }
 
   return{
-    handler,HW,DMAC,schedule,version:'v12.5',
+    handler,HW,DMAC,schedule,version:'v12.6',
     reset(){
       Object.assign(k,{sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
         intr:0,intrMask:0,dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
         vif0Stat:0,vif1Stat:0,gifStat:0,sifMscom:0,sifSmcom:0,sifMsflg:0,sifSmflg:0,
         sifCtrl:0,vsync:0,osd:0x34010});
-      k.sifRegs={4:0x20000};
+      k.sifRegs={4:0x60000};
       k.semas.clear();k.threads.clear();k.sifDma.clear();
       userRet.length=0;intc.length=0;k.nextVSync=0;k.idle=false;k.inIntr=false;
       k.vsFlag1=k.vsFlag2=0;for(const n in userSys)delete userSys[n];
