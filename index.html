@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 13.4: dump caller</title>
+<title>Emulador de PS2 — Hito 13.5: selftest movn</title>
 <style>
   :root{--bg:#0a1024;--panel:#111a3b;--line:#26356b;--text:#e8ecff;--muted:#a3aedb;--accent:#6c8cff;color-scheme:dark}
   *{box-sizing:border-box}body{margin:0;padding:16px 12px 48px;background:var(--bg);color:var(--text);font:14px/1.5 ui-sans-serif,system-ui,sans-serif}
@@ -26,7 +26,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
 <h1>Emulador de PS2 desde cero</h1>
-<p>Hito 13.4: dump del caller donde espera el juego.</p>
+<p>Hito 13.5: autoprueba MOVN 64-bit.</p>
 <div class="row">
 <button class="btn primary" id="testtex">Textura</button>
 <button class="btn" id="testvif">VIF→VU1→GS</button>
@@ -63,22 +63,31 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=134"></script>
-<script src="ps2_mmi.js?v=134"></script>
-<script src="vu_v12.js?v=134"></script>
-<script src="kernel_v12.js?v=134"></script>
-<script src="gs.js?v=134"></script>
-<script src="hardware.js?v=134"></script>
-<script src="iop_hle.js?v=134"></script>
-<script src="cdvd.js?v=134"></script>
-<script src="input.js?v=134"></script>
+<script src="r5900.js?v=135"></script>
+<script src="ps2_mmi.js?v=135"></script>
+<script src="vu_v12.js?v=135"></script>
+<script src="kernel_v12.js?v=135"></script>
+<script src="gs.js?v=135"></script>
+<script src="hardware.js?v=135"></script>
+<script src="iop_hle.js?v=135"></script>
+<script src="cdvd.js?v=135"></script>
+<script src="input.js?v=135"></script>
 <script>
 const cpu=new R5900(),$=(id)=>document.getElementById(id),diagEl=$('diag'),pad=new PS2Hardware();
 const log=(t)=>{$('out').textContent+=t+'\n';$('out').scrollTop=1e9;diagEl.textContent+=t+'\n';diagEl.scrollTop=1e9;};
 const kernel=createKernel(cpu,log);
 cpu.syscall=attachIOP(cpu,kernel,log);
 VU0.init(false,log);VU1.init(true,log);GS.init($('canvas'),log);
-log('[index] v13.4 dump caller');
+log('[index] v13.5 selftest movn');
+try{
+  const t=new R5900();
+  t.set64(3,0x8000000000000000n); // v1 = bit de signo, 32 bajos = 0
+  t.set64(2,1n);                  // v0 = 1
+  t.set64(17,0n);                 // s1 = 0
+  t.special(0x0043880b,0,17,0,t.get(2),t.get(3)); // movn s1,v0,v1
+  log('[selftest] movn64 s1='+hex(t.get(17))+' esperado 00000001');
+}catch(e){log('[selftest] ERROR '+e.message);}
+
 const origRead32=cpu.read32.bind(cpu);
 cpu.read32=function(addr){
   if((addr&0x1FFFFFFF)===0x1F801040)return pad.getPadButtonsMask()&0xFFFF;
@@ -169,7 +178,7 @@ function dumpAroundPc(){
   dumpedPc=cpu.pc;
   log('[dump] pc=0x'+hex(cpu.pc)+' ra=0x'+hex(cpu.get(31))+' sp=0x'+hex(cpu.get(29)));
   log('[dump] regs '+REG_NAMES.map((n,i)=>n+'='+hex(cpu.get(i))).join(' '));
-  log('[dump] fpr '+[...cpu.fpr].map((v,i)=>'f'+i+'='+v).join(' '));
+  log('[dump] regs64 '+REG_NAMES.map((n,i)=>n+'='+cpu.get64(i).toString(16)).join(' '));
   dumpCode('pc',cpu.pc,64,32);
   dumpCode('ra',cpu.get(31)>>>0,96,32);
   const sp=cpu.get(29)>>>0;
