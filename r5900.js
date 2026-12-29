@@ -125,8 +125,8 @@ class R5900 {
       case 0x06: if (a <= 0) this.npc = tgt; break;
       case 0x07: if (a > 0) this.npc = tgt; break;
       case 0x08: case 0x09: this.set(rt, a + simm); break;
-      case 0x0A: this.set(rt, a < simm ? 1 : 0); break;
-      case 0x0B: this.set(rt, (a >>> 0) < (simm >>> 0) ? 1 : 0); break;
+      case 0x0A: this.set(rt, BigInt.asIntN(64, this.get64(rs)) < BigInt(simm) ? 1 : 0); break;
+      case 0x0B: this.set(rt, this.get64(rs) < BigInt.asUintN(64, BigInt(simm)) ? 1 : 0); break;
       case 0x0C: this.set(rt, a & imm); break;
       case 0x0D: this.set(rt, a | imm); break;
       case 0x0E: this.set(rt, a ^ imm); break;
@@ -204,8 +204,8 @@ class R5900 {
       case 0x07: this.set(rd, b >> (a & 31)); break;
       case 0x08: this.npc = a >>> 0; break;
       case 0x09: this.set(rd, pc + 8); this.npc = a >>> 0; break;
-      case 0x0A: if (this.get64(rt) === 0n) this.set64(rd, this.get64(rs)); break; // MOVZ 64-bit
-      case 0x0B: if (this.get64(rt) !== 0n) this.set64(rd, this.get64(rs)); break; // MOVN 64-bit
+      case 0x0A: if (this.get64(rt) === 0n) this.set64(rd, this.get64(rs)); break;
+      case 0x0B: if (this.get64(rt) !== 0n) this.set64(rd, this.get64(rs)); break;
       case 0x0C:
         if (!this.syscall) throw new Error('SYSCALL sin manejador en PC 0x' + hex(pc));
         this.syscall(this); break;
@@ -234,8 +234,8 @@ class R5900 {
           if (rd) this.gpr[rd * 4 + i] = f === 0x24 ? x & y : f === 0x25 ? x | y : f === 0x26 ? x ^ y : ~(x | y); }
         break;
       }
-      case 0x2A: this.set(rd, a < b ? 1 : 0); break;
-      case 0x2B: this.set(rd, (a >>> 0) < (b >>> 0) ? 1 : 0); break;
+      case 0x2A: this.set(rd, BigInt.asIntN(64, this.get64(rs)) < BigInt.asIntN(64, this.get64(rt)) ? 1 : 0); break; // SLT 64-bit
+      case 0x2B: this.set(rd, this.get64(rs) < this.get64(rt) ? 1 : 0); break; // SLTU 64-bit
       case 0x2C: case 0x2D: this.set64(rd, this.get64(rs) + this.get64(rt)); break;
       case 0x2E: case 0x2F: this.set64(rd, this.get64(rs) - this.get64(rt)); break;
       case 0x38: case 0x3C: this.set64(rd, this.get64(rt) << BigInt(sh + (ins & 4 ? 32 : 0))); break;
