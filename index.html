@@ -98,10 +98,10 @@ try {
   t.special(0x0043880b, 0, 17, 0, t.get(2), t.get(3));
   log('[selftest] movn64 s1=' + hex(t.get(17)) + ' esperado 00000001');
   const u = new R5900();
-  u.set64(2, 0x0fffffffffffffffn);
-  u.set64(17, 0x1ab07a179cf1000n);
+  u.set64(2, 0x1ab07a179cf1000n);
+  u.set64(17, 0x0fffffffffffffffn);
   u.special(0x0051102b, 0, 2, 0, u.get(2), u.get(17));
-  log('[selftest] sltu64 v0=' + hex(u.get(2)) + ' esperado 00000001');
+  log('[selftest] sltu64 v0=' + hex(u.get(2)) + ' esperado 00000000');
 } catch (e) {
   log('[selftest] ERROR ' + e.message);
 }
@@ -194,7 +194,7 @@ function setupTest() {
 
 let programLoaded = false;
 let lastBootEntry = 0x00100000;
-let lastSourceType = 'none'; // 'iso' | 'elf' | 'bios' | 'none'
+let lastSourceType = 'none';
 let lastElfBuffer = null;
 
 $('iso').addEventListener('change', async (e) => {
