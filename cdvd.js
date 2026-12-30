@@ -149,6 +149,7 @@ const CDVD = (() => {
     loadBootELF,
     readFile,
     readSectors,
+    get sectorSize() { return sectorSize; },
     readFileAsync,
     preload,
     normalize,
