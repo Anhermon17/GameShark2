@@ -413,17 +413,19 @@ function createKernel(cpu, log) {
     0x3E: () => ret(k.heapEnd),
     0x40: () => {
       const p = arg(0), id = k.nextId++;
-      const count = word(p + 0), max = word(p + 4), init = word(p + 8);
-      const initial = init !== 0 || count === 0 ? init : count;
-      log('  CreateSema id=' + id + ' p=' + hx(p) + ' init=' + initial + ' max=' + max);
-      k.semas.set(id, { count: initial, max: Math.max(1, max || 1) });
+      const count = word(p + 0), max = word(p + 4);
+      const safeMax = Math.max(1, max || 1);
+      const initial = Math.max(0, Math.min(count, safeMax));
+      log('  CreateSema id=' + id + ' p=' + hx(p) + ' init=' + initial + ' max=' + safeMax);
+      k.semas.set(id, { count: initial, max: safeMax });
       ret(id);
     },
     0x41: () => { k.semas.delete(arg(0)); ret(arg(0)); },
     0x42: () => {
       const id = arg(0), s = k.semas.get(id); if (!s) return ret(-1);
       if (wakeBySema(id)) return ret(id);
-      if (s.count < s.max) { s.count++; ret(id); } else ret(-1);
+      if (s.count < s.max) s.count++;
+      ret(id);
     },
     0x43: () => H[0x42](),
     0x44: () => {
