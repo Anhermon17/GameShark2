@@ -1,4 +1,4 @@
-// iop_hle.js — IOP simulado (SIF RPC) v14.4: diagnóstico de bucle EndOfHeap + SIF
+// iop_hle.js — IOP simulado (SIF RPC) v14.5: SIFCMD flags + anti-spam EndOfHeap
 function attachIOP(cpu, kernel, log) {
   const CMD = { BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
   const NAMES = {
@@ -281,12 +281,17 @@ function attachIOP(cpu, kernel, log) {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
     if (n === 0x3E) {
       heapCalls++;
-      if (heapCalls === 200) {
-        once('heaploop', 'EndOfHeap x200 en pc=0x' + hex(c.pc) + ' ra=0x' + hex(c.get(31)));
+      if (heapCalls === 200 || heapCalls === 5000) {
+        once('heaploop' + heapCalls, 'EndOfHeap x' + heapCalls + ' en pc=0x' + hex(c.pc) + ' ra=0x' + hex(c.get(31)));
       }
     }
     if (n === 0x79) {
-      once('sifset' + a0 + ':' + c.get(5), 'SifSetReg reg=' + a0 + ' val=0x' + hex(c.get(5)));
+      const val = c.get(5) >>> 0;
+      once('sifset' + a0 + ':' + val, 'SifSetReg reg=' + a0 + ' val=0x' + hex(val));
+      if (a0 === 4) {
+        const st = kernel.state();
+        st.sifRegs[4] = ((st.sifRegs[4] | 0) | val) & ~0x10000;
+      }
     }
     if (n === 0x7A && a0 === 0x80000002) return c.set(2, 1);
     if (n === 0x6E) return;
