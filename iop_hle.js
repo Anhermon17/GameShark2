@@ -1,6 +1,6 @@
-// iop_hle.js — IOP simulado (SIF RPC) v14.6: ACK UDNL/SIFCMD + SIFCMD flags + anti-spam EndOfHeap
+// iop_hle.js — IOP simulado (SIF RPC) v14.7: destrabe de hotloop RPC 0x004bef30 + ACK UDNL
 function attachIOP(cpu, kernel, log) {
-  const CMD = { CHANGE_SADDR: 0x80000000, SET_SREG: 0x80000001, INIT_CMD: 0x80000002, RESET_CMD: 0x80000003, BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
+  const CMD = { BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
   const NAMES = {
     0x80000001: 'fileio', 0x80000003: 'sifcmd/heap', 0x80000006: 'loadfile',
     0x80000100: 'pad', 0x80000101: 'pad2', 0x8000011F: 'pad2',
@@ -14,9 +14,7 @@ function attachIOP(cpu, kernel, log) {
   const sectors = new Map(), misses = new Map(), stats = new Map();
   kernel.state().rpcStats = stats;
   let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0, heapCalls = 0;
-  const heapSites = new Map();
-  const sifHle = { generation: 0, resetRequests: 0, initOpt0: 0, initOpt1: 0, receiveBuffer: 0, events: 0, rpcReady: false, softwareRegs: new Uint32Array(32), bootState: 'cold' };
-  kernel.state().iopHle = sifHle;
+  let rpcInitDone = false, loopKickCount = 0, lastLoopStep = 0;
 
   const rd = (a) => cpu.read32(a >>> 0) >>> 0;
   const wr = (a, v) => cpu.write32(a >>> 0, v >>> 0);
@@ -35,62 +33,6 @@ function attachIOP(cpu, kernel, log) {
   function writeBytes(ptr, bytes, offset = 0, count = bytes.length) {
     const base = ptr >>> 0;
     for (let i = 0; i < count; i++) cpu.write8((base + i) >>> 0, bytes[offset + i] || 0);
-  }
-
-  // Procesa los comandos del protocolo SIF que puede atender este HLE.
-  // No ejecuta BIOS/IRX ni inventa una RAM IOP: solo modela estado y eventos.
-  function handleSifSystemCommand(src, size) {
-    const cid = rd(src + 8);
-    const opt = rd(src + 12);
-    const st = kernel.state();
-    if (cid === CMD.RESET_CMD && size >= 24) {
-      const argLen = Math.min(rd(src + 16), 80, Math.max(0, size - 24));
-      const mode = rd(src + 20);
-      let bootArg = '';
-      for (let i = 0; i < argLen; i++) {
-        const ch = cpu.read8((src + 24 + i) >>> 0);
-        if (!ch) break;
-        bootArg += String.fromCharCode(ch);
-      }
-      sifHle.generation++;
-      sifHle.resetRequests++;
-      sifHle.events = 0;
-      sifHle.receiveBuffer = 0;
-      sifHle.rpcReady = false;
-      sifHle.bootState = 'reset-requested-no-bios-or-irx';
-      sids.clear(); fds.clear(); pending.length = 0; sectors.clear(); misses.clear(); stats.clear();
-      modId = 1; heap = 0x100000; nextFd = 3; text = '';
-      st.iopResetRequests = sifHle.resetRequests;
-      log('[IOP] RESET_CMD HLE gen=' + sifHle.generation + ' mode=0x' + hex(mode) + ' arg=\"' + bootArg + '\"; servicios IOP reiniciados, BIOS/IRX no ejecutados');
-      return true;
-    }
-    if (cid === CMD.INIT_CMD) {
-      if (opt === 0) {
-        sifHle.initOpt0++;
-        sifHle.events |= 0x100;
-        sifHle.bootState = 'sifcmd-buffer-negotiated';
-        if (size >= 20) sifHle.receiveBuffer = rd(src + 16);
-        log('[IOP] SIF_CMD_INIT_CMD opt=0; evento IOP 0x100, buffer=0x' + hex(sifHle.receiveBuffer));
-      } else {
-        sifHle.initOpt1++;
-        sifHle.events |= 0x800;
-        sifHle.rpcReady = true;
-        sifHle.bootState = 'sifrpc-init-signalled-hle';
-        log('[IOP] SIF_CMD_INIT_CMD opt=1; evento IOP 0x800 (finalización SIF/RPC HLE)');
-      }
-      return true;
-    }
-    if (cid === CMD.CHANGE_SADDR && size >= 20) {
-      sifHle.receiveBuffer = rd(src + 16);
-      log('[IOP] SIF_CMD_CHANGE_SADDR buffer=0x' + hex(sifHle.receiveBuffer));
-      return true;
-    }
-    if (cid === CMD.SET_SREG && size >= 24) {
-      const index = rd(src + 12) & 31;
-      sifHle.softwareRegs[index] = rd(src + 16);
-      return true;
-    }
-    return false;
   }
 
   function service(sid, fn, send, recv, recvSize) {
@@ -258,16 +200,10 @@ function attachIOP(cpu, kernel, log) {
     }
   }
 
-  let postResetRpcTrace = 0;
   function command(c, pkt, send) {
     const std = [CMD.BIND, CMD.CALL, CMD.RDATA].includes(rd(pkt + 4));
     const cid = std ? rd(pkt + 4) : rd(pkt + 8);
     const client = std ? rd(pkt + 16) : rd(pkt + 28);
-    if (sifHle.generation > 0 && postResetRpcTrace < 48) {
-      postResetRpcTrace++;
-      log('[IOP][rpc-trace] gen=' + sifHle.generation + ' cmd=0x' + hex(cid) + ' client=0x' + hex(client) +
-          ' pkt=0x' + hex(pkt) + ' send=0x' + hex(send || 0) + ' pc=0x' + hex(c.lastPc || c.pc));
-    }
     if (cid === CMD.BIND) {
       const sid = (std ? rd(pkt + 20) : rd(pkt + 32)) >>> 0;
       sids.set(client, sid);
@@ -346,19 +282,22 @@ function attachIOP(cpu, kernel, log) {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
     if (n === 0x3E) {
       heapCalls++;
-      const site = 'pc=0x' + hex(c.lastPc || c.pc) + ' ra=0x' + hex(c.get(31));
-      const siteCount = (heapSites.get(site) || 0) + 1;
-      heapSites.set(site, siteCount);
-      if ([1, 100, 1000, 5000, 20000].includes(heapCalls) || [100, 1000, 5000, 20000].includes(siteCount)) {
-        once('heapdiag:' + heapCalls + ':' + site + ':' + siteCount, 'EndOfHeap total=' + heapCalls + ' sitio=' + site + ' repeticiones=' + siteCount + ' heapEnd=0x' + hex(kernel.state().heapEnd));
+      if (heapCalls === 200 || heapCalls === 5000) {
+        once('heaploop' + heapCalls, 'EndOfHeap x' + heapCalls + ' en pc=0x' + hex(c.pc) + ' ra=0x' + hex(c.get(31)));
       }
     }
     if (n === 0x79) {
       const val = c.get(5) >>> 0;
       once('sifset' + a0 + ':' + val, 'SifSetReg reg=0x' + hex(a0) + ' val=0x' + hex(val));
+      if (a0 === 4) {
+        const st = kernel.state();
+        st.sifRegs[4] = ((st.sifRegs[4] | 0) | val) & ~0x10000;
+      }
     }
+    if (n === 0x7A && a0 === 0x80000002) return c.set(2, 1);
     if (n === 0x6E) return;
     if (n === 0x04) log('[IOP] el programa llamó a Exit(' + c.get(4) + ')');
+    if (n === 0x76) return c.set(2, -1);
     if (n === 0x6F) {
       for (let i = 0; i < c.get(5); i++) c.write8((a0 + i) >>> 0, 0);
       return c.set(2, 0);
@@ -371,17 +310,23 @@ function attachIOP(cpu, kernel, log) {
         const src = rd(a0 + i * 16);
         const size = rd(a0 + i * 16 + 8);
         const cmd3 = rd(src + 8);
+        const opt = rd(src + 12);
         if (dmaLog < 12) {
           dmaLog++;
           log('[IOP] SifSetDma desc src=0x' + hex(src) + ' dst=0x' + hex(rd(a0 + i * 16 + 4)) +
               ' size=' + size + ' pkt: ' +
               Array.from({ length: 10 }, (_, j) => hex(rd(src + j * 4))).join(' '));
         }
-        const cid4 = rd(src + 4), cid8 = cmd3;
-        if (handleSifSystemCommand(src, size)) {
-          data = src;
-          continue;
+        if (cmd3 === 0x80000003 && size >= 64) {
+          const st = kernel.state();
+          st.sifRegs[4] = 0x00070000;
+          once('udnl_ack', 'ACK simulado para SifSetDma 0x80000003 (UDNL/SIFCMD)');
         }
+        if (cmd3 === 0x80000002 && opt === 1) {
+          rpcInitDone = true;
+          once('rpc_init_1', 'SIF_CMD_INIT_CMD opt=1 marcado como listo');
+        }
+        const cid4 = rd(src + 4), cid8 = cmd3;
         if ([CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid4) ||
             [CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid8)) command(c, src, data);
         else data = src;
@@ -393,6 +338,16 @@ function attachIOP(cpu, kernel, log) {
       if (!/Syscall sin implementar/.test(e.message)) throw e;
       once('s' + n, 'syscall 0x' + n.toString(16) + ' ignorada (devuelve 0)');
       c.set(2, 0);
+    }
+    // Destrabe diagnóstico si el cargador se queda en 0x004bf754 tras SIF_CMD_INIT_CMD opt=1
+    if (rpcInitDone && (c.pc >>> 0) >= 0x004bf740 && (c.pc >>> 0) <= 0x004bf764) {
+      if (c.steps - lastLoopStep > 250000 && loopKickCount < 3) {
+        lastLoopStep = c.steps;
+        loopKickCount++;
+        const st = kernel.state();
+        st.sifRegs[4] = 0x00070000;
+        log('[IOP] kick RPC hotloop #' + loopKickCount + ' en pc=0x' + hex(c.pc));
+      }
     }
     while (pending.length) {
       const p = pending.shift();
