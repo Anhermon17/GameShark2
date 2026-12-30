@@ -63,15 +63,15 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=166"></script>
-<script src="ps2_mmi.js?v=165"></script>
-<script src="vu_v12.js?v=166"></script>
-<script src="kernel_v12.js?v=166"></script>
-<script src="gs.js?v=166"></script>
-<script src="hardware.js?v=166"></script>
-<script src="iop_hle.js?v=166"></script>
-<script src="cdvd.js?v=166"></script>
-<script src="input.js?v=165"></script>
+<script src="r5900.js?v=167"></script>
+<script src="ps2_mmi.js?v=167"></script>
+<script src="vu_v12.js?v=167"></script>
+<script src="kernel_v12.js?v=167"></script>
+<script src="gs.js?v=167"></script>
+<script src="hardware.js?v=167"></script>
+<script src="iop_hle.js?v=167"></script>
+<script src="cdvd.js?v=167"></script>
+<script src="input.js?v=167"></script>
 <script>
 const cpu = new R5900();
 const $ = (id) => document.getElementById(id);
@@ -81,6 +81,15 @@ const log = (t) => {
   $('out').scrollTop = 1e9;
   diagEl.textContent += t + '\n';
   diagEl.scrollTop = 1e9;
+};
+// Watch the EE global word polled by Spider-Man's hot loop (0x004BEF30).
+// This is diagnostic only; it does not modify guest memory or execution.
+let watchedGlobalWrites = 0;
+cpu.memoryWatch = (addr, value) => {
+  if (addr >= 0x0059B8C0 && addr < 0x0059B900 && watchedGlobalWrites < 32) {
+    watchedGlobalWrites++;
+    log('[memwatch] write32 addr=0x' + hex(addr) + ' value=0x' + hex(value) + ' count=' + watchedGlobalWrites);
+  }
 };
 const kernel = createKernel(cpu, log);
 const pad = new PS2Hardware(log);
@@ -348,6 +357,20 @@ function runFrame() {
         log('[hotloop] call-args-pre-slot a0=' + hex(cpu.get(4)) + ' a1=' + hex(cpu.get(5)) +
             ' a2=' + hex(cpu.get(6)) + ' a3=' + hex(cpu.get(7)));
         dumpCode('callee-' + hex(callTarget), callTarget, 32, 128);
+        // Decode the observed 6-instruction indexed-load helper. In this trace,
+        // the delay slot is DADDU a0,zero,zero, so the helper indexes slot 0.
+        const helperWords = [0,4,8,12,16,20].map(o => cpu.read32(callTarget + o) >>> 0);
+        if (helperWords[0] === 0x3C020059 && helperWords[1] === 0x00042080 &&
+            helperWords[2] === 0x2442B8C0 && helperWords[3] === 0x00822021 &&
+            helperWords[4] === 0x03E00008 && helperWords[5] === 0x8C820000) {
+          const slotAddr = 0x0059B8C0;
+          log('[hotloop] helper=global-indexed-load index=0 effective=0x' + hex(slotAddr) +
+              ' value=0x' + hex(cpu.read32(slotAddr)));
+          const slots = [];
+          for (let i = 0; i < 16; i++) slots.push(hex(cpu.read32(slotAddr + i * 4)));
+          log('[hotloop] global-table[0..15]=' + slots.join(','));
+          dumpCode('caller-context', callPc - 96, 0, 96);
+        }
       } else {
         log('[hotloop] callsite anterior 0x' + hex(callPc) + ' no es JAL: 0x' + hex(callIns));
       }

@@ -28,6 +28,8 @@ class R5900 {
     this.cop0[12] = 0x70030C00;
     this.syscall = null;
     this.hwLog = new Set();
+    // Optional diagnostic callback: (physicalAddress, value) for watched RAM writes.
+    this.memoryWatch = null;
     this.reset(0);
   }
   reset(entry) {
@@ -104,6 +106,7 @@ class R5900 {
   }
   write32(addr, v) {
     const u = addr >>> 0;
+    if (this.memoryWatch) this.memoryWatch(u, v >>> 0);
     if (!(u >= 0x70000000 && u < 0x70004000)) {
       const a = u & 0x1FFFFFFF;
       if (a < RAM_SIZE && (a & 3) === 0) {

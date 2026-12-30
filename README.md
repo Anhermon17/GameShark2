@@ -72,3 +72,11 @@ Validation: `node --check iop_hle.js`, `node tests_node.js`, and inline browser-
 ## v12.11 — diagnóstico de la función consultada en el hotloop
 
 Cuando el PC repetido coincide con el delay-slot de una instrucción JAL, la consola registra el destino calculado, los argumentos a0-a3 y un volcado de instrucciones alrededor de la función llamada. Esto permite identificar qué consulta devuelve cero en el bucle de espera sin asumir que sea un problema del renderizador. También se corrige el texto de diagnóstico del argumento de RESET_CMD.
+
+
+## v12.12 — diagnóstico de global polled por Spider-Man
+
+- Decodifica el helper observado en `0x004BEF30` como carga indexada de una tabla global.
+- Registra el valor de `0x0059B8C0`, los primeros 16 slots y el contexto del caller.
+- Añade un observador opcional de escrituras RAM en `0x0059B8C0–0x0059B8FC`; no altera memoria invitada.
+- La instrumentación permite comprobar si el slot de sincronización permanece a cero y si algún componente intenta actualizarlo.

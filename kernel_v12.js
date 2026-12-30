@@ -610,7 +610,7 @@ function createKernel(cpu, log) {
   }
 
   return {
-    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.11',
+    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.12',
     reset() {
       Object.assign(k, {
         sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
