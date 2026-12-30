@@ -394,8 +394,8 @@ function createKernel(cpu,log){
     0x3E:()=>ret(k.heapEnd),
     0x40:()=>{
       const p=arg(0),id=k.nextId++;
-      const count=word(p),max=word(p+4),opt=word(p+8);
-      log('  CreateSema id='+id+' p='+hx(p)+' count='+count+' max='+max+' opt='+opt);
+      const max=word(p+4),count=word(p+8); // ee_sema_t: count, max_count, init_count
+      log('  CreateSema id='+id+' p='+hx(p)+' init='+count+' max='+max);
       k.semas.set(id,{count,max});ret(id);
     },
     0x41:()=>{k.semas.delete(arg(0));ret(arg(0));},

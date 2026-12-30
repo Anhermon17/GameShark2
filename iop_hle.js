@@ -34,7 +34,7 @@ function attachIOP(cpu, kernel, log) {
   function service(sid, fn, send, recv, recvSize) {
     sid = sid >>> 0;
     if (sid === 0x80000006) {
-      if (send) once('mod', 'cargando módulo: ' + readString(rd(send) || send));
+      if (send) once('mod', 'cargando módulo: ' + readString(send + 8));
       return modId++;
     }
     if (sid === 0x80000003) {
