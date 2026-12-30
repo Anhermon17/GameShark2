@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Emulador de PS2 — Hito 16.1: paquetes RPC</title>
+<title>Emulador de PS2 — Hito 16.2: tipo de disco</title>
 <style>
   :root{--bg:#0a1024;--panel:#111a3b;--line:#26356b;--text:#e8ecff;--muted:#a3aedb;--accent:#6c8cff;color-scheme:dark}
   *{box-sizing:border-box}body{margin:0;padding:16px 12px 48px;background:var(--bg);color:var(--text);font:14px/1.5 ui-sans-serif,system-ui,sans-serif}
@@ -26,7 +26,7 @@
 <div id="ver-badge">kernel: <span id="ver-kernel">?</span></div>
 <div class="wrap">
 <h1>Emulador de PS2 desde cero</h1>
-<p>Hito 16.1: aviso de fin de RPC, header RPC en pkt+4.</p>
+<p>Hito 16.2: aviso de fin de RPC, header RPC en pkt+4.</p>
 <div class="row">
 <button class="btn primary" id="testtex">Textura</button>
 <button class="btn" id="testvif">VIF→VU1→GS</button>
@@ -63,15 +63,15 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=161"></script>
-<script src="ps2_mmi.js?v=161"></script>
-<script src="vu_v12.js?v=161"></script>
-<script src="kernel_v12.js?v=161"></script>
-<script src="gs.js?v=161"></script>
-<script src="hardware.js?v=161"></script>
-<script src="iop_hle.js?v=161"></script>
-<script src="cdvd.js?v=161"></script>
-<script src="input.js?v=161"></script>
+<script src="r5900.js?v=162"></script>
+<script src="ps2_mmi.js?v=162"></script>
+<script src="vu_v12.js?v=162"></script>
+<script src="kernel_v12.js?v=162"></script>
+<script src="gs.js?v=162"></script>
+<script src="hardware.js?v=162"></script>
+<script src="iop_hle.js?v=162"></script>
+<script src="cdvd.js?v=162"></script>
+<script src="input.js?v=162"></script>
 <script>
 const cpu=new R5900(),$=(id)=>document.getElementById(id),diagEl=$('diag'),pad=new PS2Hardware();
 const log=(t)=>{$('out').textContent+=t+'\n';$('out').scrollTop=1e9;diagEl.textContent+=t+'\n';diagEl.scrollTop=1e9;};
@@ -209,7 +209,6 @@ function runFrame(){
       log('[rpc] '+[...st.rpcStats].map(([n,v])=>n+' x'+v).join(', '));st.rpcStats.clear();
     }
     log('[disco] '+(CDVD.loaded?'ISO cargada':'sin ISO'));
-    dumpAroundPc();
   }
   if((frameCount++%6)===0||cpu.halted)show();
   if(!cpu.halted&&running)requestAnimationFrame(runFrame);
@@ -227,7 +226,7 @@ $('reset').addEventListener('click',()=>{
   $('out').textContent='';show();
 });
 $('copylog').addEventListener('click',async()=>{
-  const lines=diagEl.textContent.trim().split('\n').slice(-200).join('\n');
+  const lines=diagEl.textContent.trim().split('\n').slice(-300).join('\n');
   try{await navigator.clipboard.writeText(lines);log('[log copiado]');}
   catch(e){log('[no se pudo copiar]');}
 });
