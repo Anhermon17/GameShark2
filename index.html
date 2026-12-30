@@ -63,14 +63,14 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=165"></script>
+<script src="r5900.js?v=166"></script>
 <script src="ps2_mmi.js?v=165"></script>
-<script src="vu_v12.js?v=165"></script>
-<script src="kernel_v12.js?v=165"></script>
-<script src="gs.js?v=165"></script>
-<script src="hardware.js?v=165"></script>
-<script src="iop_hle.js?v=165"></script>
-<script src="cdvd.js?v=165"></script>
+<script src="vu_v12.js?v=166"></script>
+<script src="kernel_v12.js?v=166"></script>
+<script src="gs.js?v=166"></script>
+<script src="hardware.js?v=166"></script>
+<script src="iop_hle.js?v=166"></script>
+<script src="cdvd.js?v=166"></script>
 <script src="input.js?v=165"></script>
 <script>
 const cpu = new R5900();
@@ -336,6 +336,21 @@ function runFrame() {
       const mnemonic = op === 0 ? (specialNames[fn] || 'SPECIAL') : (opNames[op] || ('OP' + op.toString(16)));
       log('[hotloop] PC=0x' + hex(cpu.pc) + ' repetido en muestras; ins=0x' + hex(ins) + ' ' + mnemonic + ' rs=' + rs + ' rt=' + rt + ' rd=' + rd + ' imm=0x' + hex(ins & 0xFFFF));
       dumpCode('hotloop', cpu.pc, 16, 16);
+      // Si el PC observado es el delay-slot de un JAL, inspeccionar también
+      // la función llamada: el bucle puede estar esperando un resultado suyo.
+      const callPc = (cpu.pc - 4) >>> 0;
+      const callIns = cpu.read32(callPc) >>> 0;
+      if ((callIns >>> 26) === 0x03) {
+        const callTarget = ((((callPc + 4) & 0xF0000000) | ((callIns & 0x03FFFFFF) << 2)) >>> 0);
+        log('[hotloop] callsite=0x' + hex(callPc) + ' jal=0x' + hex(callIns) +
+            ' target=0x' + hex(callTarget) + ' ra=0x' + hex(cpu.get(31)));
+        log('[hotloop] delay-slot-ins=0x' + hex(ins) + ' (los argumentos siguientes son previos al delay-slot)');
+        log('[hotloop] call-args-pre-slot a0=' + hex(cpu.get(4)) + ' a1=' + hex(cpu.get(5)) +
+            ' a2=' + hex(cpu.get(6)) + ' a3=' + hex(cpu.get(7)));
+        dumpCode('callee-' + hex(callTarget), callTarget, 32, 128);
+      } else {
+        log('[hotloop] callsite anterior 0x' + hex(callPc) + ' no es JAL: 0x' + hex(callIns));
+      }
       const watchRegs = [2,3,4,5,6,7,8,9,16,17,18,19,20,21,22,23,28,29,31];
       log('[hotloop] regs ' + watchRegs.map(i => REG_NAMES[i] + '=0x' + hex(cpu.get(i))).join(' '));
       log('[hotloop] SIF regs=' + JSON.stringify(st.sifRegs || {}) + ' sys=' + JSON.stringify(st.sifSysRegs || {}) + ' iopHle=' + JSON.stringify(st.iopHle ? {generation:st.iopHle.generation,bootState:st.iopHle.bootState,events:st.iopHle.events,rpcReady:st.iopHle.rpcReady,receiveBuffer:st.iopHle.receiveBuffer} : null));

@@ -58,7 +58,7 @@ Este proyecto sigue siendo un emulador HLE en desarrollo, no una implementación
 - EndOfHeap ahora informa el PC/RA del sitio de llamada y el número de repeticiones, sin cambiar el valor legítimo devuelto por el kernel.
 
 
-## v12.10 — SIF system-command HLE and hot-loop diagnostics
+## v12.11 — SIF system-command HLE and hot-loop diagnostics
 
 - `iop_hle.js` now recognizes SIF system commands `CHANGE_SADDR`, `SET_SREG`, `INIT_CMD` and `RESET_CMD` in EE SIF DMA packets.
 - `RESET_CMD` resets HLE-side RPC/file/module bookkeeping and records a new IOP generation. It deliberately does **not** claim to boot the IOP BIOS or IRX modules; this package has no executable IOP core/BIOS boot pipeline.
@@ -67,3 +67,8 @@ Este proyecto sigue siendo un emulador HLE en desarrollo, no una implementación
 - Cache-busting script query changed to `v=165`.
 
 Validation: `node --check iop_hle.js`, `node tests_node.js`, and inline browser-script syntax check. These tests validate HLE protocol bookkeeping and diagnostics, not commercial-game compatibility.
+
+
+## v12.11 — diagnóstico de la función consultada en el hotloop
+
+Cuando el PC repetido coincide con el delay-slot de una instrucción JAL, la consola registra el destino calculado, los argumentos a0-a3 y un volcado de instrucciones alrededor de la función llamada. Esto permite identificar qué consulta devuelve cero en el bucle de espera sin asumir que sea un problema del renderizador. También se corrige el texto de diagnóstico del argumento de RESET_CMD.

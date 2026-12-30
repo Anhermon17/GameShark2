@@ -61,7 +61,7 @@ function attachIOP(cpu, kernel, log) {
       sids.clear(); fds.clear(); pending.length = 0; sectors.clear(); misses.clear(); stats.clear();
       modId = 1; heap = 0x100000; nextFd = 3; text = '';
       st.iopResetRequests = sifHle.resetRequests;
-      log('[IOP] RESET_CMD HLE gen=' + sifHle.generation + ' mode=0x' + hex(mode) + ' arg= + bootArg + ; servicios IOP reiniciados, BIOS/IRX no ejecutados');
+      log('[IOP] RESET_CMD HLE gen=' + sifHle.generation + ' mode=0x' + hex(mode) + ' arg=\"' + bootArg + '\"; servicios IOP reiniciados, BIOS/IRX no ejecutados');
       return true;
     }
     if (cid === CMD.INIT_CMD) {
