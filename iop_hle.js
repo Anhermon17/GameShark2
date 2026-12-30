@@ -258,10 +258,16 @@ function attachIOP(cpu, kernel, log) {
     }
   }
 
+  let postResetRpcTrace = 0;
   function command(c, pkt, send) {
     const std = [CMD.BIND, CMD.CALL, CMD.RDATA].includes(rd(pkt + 4));
     const cid = std ? rd(pkt + 4) : rd(pkt + 8);
     const client = std ? rd(pkt + 16) : rd(pkt + 28);
+    if (sifHle.generation > 0 && postResetRpcTrace < 48) {
+      postResetRpcTrace++;
+      log('[IOP][rpc-trace] gen=' + sifHle.generation + ' cmd=0x' + hex(cid) + ' client=0x' + hex(client) +
+          ' pkt=0x' + hex(pkt) + ' send=0x' + hex(send || 0) + ' pc=0x' + hex(c.lastPc || c.pc));
+    }
     if (cid === CMD.BIND) {
       const sid = (std ? rd(pkt + 20) : rd(pkt + 32)) >>> 0;
       sids.set(client, sid);

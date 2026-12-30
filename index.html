@@ -63,15 +63,15 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=167"></script>
-<script src="ps2_mmi.js?v=167"></script>
-<script src="vu_v12.js?v=167"></script>
-<script src="kernel_v12.js?v=167"></script>
-<script src="gs.js?v=167"></script>
-<script src="hardware.js?v=167"></script>
-<script src="iop_hle.js?v=167"></script>
-<script src="cdvd.js?v=167"></script>
-<script src="input.js?v=167"></script>
+<script src="r5900.js?v=169"></script>
+<script src="ps2_mmi.js?v=169"></script>
+<script src="vu_v12.js?v=169"></script>
+<script src="kernel_v12.js?v=169"></script>
+<script src="gs.js?v=169"></script>
+<script src="hardware.js?v=169"></script>
+<script src="iop_hle.js?v=169"></script>
+<script src="cdvd.js?v=169"></script>
+<script src="input.js?v=169"></script>
 <script>
 const cpu = new R5900();
 const $ = (id) => document.getElementById(id);
@@ -82,26 +82,29 @@ const log = (t) => {
   diagEl.textContent += t + '\n';
   diagEl.scrollTop = 1e9;
 };
-// Watch the EE global word polled by Spider-Man's hot loop (0x004BEF30).
-// This is diagnostic only; it does not modify guest memory or execution.
+// Watch the EE table polled by Spider-Man. Diagnostic only; no guest state is changed.
 let watchedGlobalWrites = 0;
-let watchedNarrowWrites = 0;
 let watchedGlobalReads = 0;
+const rawRam32 = (addr) => cpu.ram32[((addr & 0x1FFFFFFF) >>> 2)] >>> 0;
 const watchGlobalWrite = (width, addr, value) => {
   if (addr >= 0x0059B8C0 && addr < 0x0059B900 && watchedGlobalWrites < 64) {
+    const old = width === 32 ? rawRam32(addr) : width === 16 ? cpu.dv.getUint16((addr & 0x1FFFFFFF), true) : cpu.ram[(addr & 0x1FFFFFFF)];
     watchedGlobalWrites++;
-    log('[memwatch] write' + width + ' addr=0x' + hex(addr) + ' value=0x' + hex(value) + ' count=' + watchedGlobalWrites);
+    log('[memwatch] write' + width + ' addr=0x' + hex(addr) + ' old=0x' + hex(old) + ' value=0x' + hex(value) +
+        ' pc=0x' + hex(cpu.lastPc || cpu.pc) + ' ra=0x' + hex(cpu.get(31)) + ' count=' + watchedGlobalWrites);
   }
 };
 cpu.memoryWatch = (addr, value) => watchGlobalWrite(32, addr, value);
 cpu.memoryWatch8 = (addr, value) => watchGlobalWrite(8, addr, value);
 cpu.memoryWatch16 = (addr, value) => watchGlobalWrite(16, addr, value);
-// The watched word is read repeatedly by the game's hot loop. Log only a few
-// reads so the diagnostic cannot flood the UI or materially slow emulation.
+// Trace reads across all three 0x14-byte records, including the instruction PC.
 cpu.memoryReadWatch32 = (addr) => {
-  if (addr === 0x0059B8C0 && watchedGlobalReads < 12) {
+  if (addr >= 0x0059B8C0 && addr < 0x0059B900 && watchedGlobalReads < 64) {
     watchedGlobalReads++;
-    log('[memwatch] read32 addr=0x' + hex(addr) + ' value=0x' + hex(cpu.read32Raw ? cpu.read32Raw(addr) : cpu.ram32[(addr & 0x1FFFFFFF) >>> 2]) + ' count=' + watchedGlobalReads);
+    log('[memwatch] read32 addr=0x' + hex(addr) + ' value=0x' + hex(rawRam32(addr)) +
+        ' pc=0x' + hex(cpu.lastPc || cpu.pc) + ' ra=0x' + hex(cpu.get(31)) +
+        ' a0=0x' + hex(cpu.get(4)) + ' a1=0x' + hex(cpu.get(5)) +
+        ' a2=0x' + hex(cpu.get(6)) + ' a3=0x' + hex(cpu.get(7)) + ' count=' + watchedGlobalReads);
   }
 };
 const kernel = createKernel(cpu, log);

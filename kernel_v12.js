@@ -1,4 +1,4 @@
-// Kernel HLE v12.11 — SIF DMA lifecycle, VIF1/GIF telemetry and diagnostics
+// Kernel HLE v12.14 — SIF register/callsite tracing + EE table read tracing
 const SYSCALL_NAMES = {
   0x01:'ResetEE',0x02:'SetGsCrt',0x04:'Exit',0x06:'LoadExecPS2',0x07:'ExecPS2',
   0x10:'AddIntcHandler',0x11:'RemoveIntcHandler',0x12:'AddDmacHandler',0x13:'RemoveDmacHandler',
@@ -305,6 +305,7 @@ function createKernel(cpu, log) {
   };
 
   const userSys = {}, userRet = [];
+  let sifTraceCount = 0;
   const H = {
     0x01: () => ret(0),
     0x02: () => { log('  SetGsCrt: interlace=' + arg(0) + ' mode=' + arg(1) + ' ffmd=' + arg(2)); k.vsync = 0; ret(0); },
@@ -499,6 +500,7 @@ function createKernel(cpu, log) {
     },
     0x77: () => {
       const id = k.nextId++;
+      if (sifTraceCount < 80) { sifTraceCount++; log('[siftrace] SifSetDma pc=0x' + hex(cpu.lastPc || cpu.pc) + ' list=0x' + hex(arg(0)) + ' count=' + arg(1) + ' id=' + id); }
       k.sifDma.set(id, { addr: arg(0) >>> 0, count: arg(1) >>> 0, done: true, cancelled: false });
       // Mantener acotada la tabla: solo los IDs recientes son consultables.
       if (k.sifDma.size > 256) {
@@ -508,6 +510,7 @@ function createKernel(cpu, log) {
     },
     // SifSetDChain habilita la recepción en SIF0 mediante DMAC canal 5.
     0x78: () => {
+      if (sifTraceCount < 80) { sifTraceCount++; log('[siftrace] SifSetDChain pc=0x' + hex(cpu.lastPc || cpu.pc)); }
       const ch = k.dmacCh[5];
       ch.chcr = 0x184; ch.active = true;
       k.sifDChainEnabled = true;
@@ -516,6 +519,7 @@ function createKernel(cpu, log) {
     },
     0x79: () => {
       const reg = arg(0) >>> 0, value = arg(1) >>> 0;
+      if (sifTraceCount < 80) { sifTraceCount++; log('[siftrace] SifSetReg pc=0x' + hex(cpu.lastPc || cpu.pc) + ' reg=0x' + hex(reg) + ' value=0x' + hex(value)); }
       if (reg & 0x80000000) k.sifSysRegs[reg & 0x7FFFFFFF] = value;
       else if (reg === 3 || reg === 4) k.sifRegs[reg] = ((k.sifRegs[reg] || 0) | value) >>> 0;
       else k.sifRegs[reg] = value;
@@ -523,7 +527,9 @@ function createKernel(cpu, log) {
     },
     0x7A: () => {
       const reg = arg(0) >>> 0;
-      ret((reg & 0x80000000) ? (k.sifSysRegs[reg & 0x7FFFFFFF] || 0) : (k.sifRegs[reg] || 0));
+      const value = (reg & 0x80000000) ? (k.sifSysRegs[reg & 0x7FFFFFFF] || 0) : (k.sifRegs[reg] || 0);
+      if (sifTraceCount < 80) { sifTraceCount++; log('[siftrace] SifGetReg pc=0x' + hex(cpu.lastPc || cpu.pc) + ' reg=0x' + hex(reg) + ' value=0x' + hex(value)); }
+      ret(value);
     },
     0x7B: () => { cpu.halted = true; log('  ExecOSD: terminando'); ret(0); },
     0x7C: () => ret(-1),
@@ -610,7 +616,7 @@ function createKernel(cpu, log) {
   }
 
   return {
-    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.13',
+    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.14',
     reset() {
       Object.assign(k, {
         sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
