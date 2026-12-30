@@ -1,6 +1,4 @@
-// iop_hle.js — IOP simulado (SIF RPC) v14: header RPC en pkt+4
-// Uso: cpu.syscall = attachIOP(cpu, kernel, log);
-// Requiere cdvd.js cargado antes para leer archivos de la ISO.
+// iop_hle.js — IOP simulado (SIF RPC) v14.2: anti-loop CDVD + transferencias seguras
 function attachIOP(cpu, kernel, log) {
   const CMD = { BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
   const NAMES = {
@@ -13,7 +11,7 @@ function attachIOP(cpu, kernel, log) {
   const sids = new Map(), seen = new Set();
   const fds = new Map();
   const pending = [];
-  const sectors = new Map(), stats = new Map();
+  const sectors = new Map(), misses = new Map(), stats = new Map();
   kernel.state().rpcStats = stats;
   let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0;
 
@@ -24,14 +22,16 @@ function attachIOP(cpu, kernel, log) {
   function readString(ptr, max = 256) {
     let s = '';
     for (let i = 0; i < max; i++) {
-      const ch = cpu.read8(ptr + i);
+      const ch = cpu.read8((ptr + i) >>> 0);
       if (!ch) break;
       s += String.fromCharCode(ch);
     }
     return s;
   }
+
   function writeBytes(ptr, bytes, offset = 0, count = bytes.length) {
-    for (let i = 0; i < count; i++) cpu.write8(ptr + i, bytes[offset + i] || 0);
+    const base = ptr >>> 0;
+    for (let i = 0; i < count; i++) cpu.write8((base + i) >>> 0, bytes[offset + i] || 0);
   }
 
   function service(sid, fn, send, recv, recvSize) {
@@ -41,7 +41,12 @@ function attachIOP(cpu, kernel, log) {
       return modId++;
     }
     if (sid === 0x80000003) {
-      if (fn === 1) { const size = send ? rd(send) : 0x10000; const p = heap; heap += (size + 0xFFFF) & ~0xFFFF; return p; }
+      if (fn === 1) {
+        const size = send ? rd(send) : 0x10000;
+        const p = heap;
+        heap += (size + 0xFFFF) & ~0xFFFF;
+        return p;
+      }
       return 0;
     }
     if (sid === 0x80000001) {
@@ -50,7 +55,9 @@ function attachIOP(cpu, kernel, log) {
         const name = namePtr ? readString(namePtr) : '';
         log('[IOP] fileio open: ' + name);
         if (/^(tty|host):/i.test(name)) {
-          const fd = nextFd++; fds.set(fd, { data: new Uint8Array(0), pos: 0, name }); return fd;
+          const fd = nextFd++;
+          fds.set(fd, { data: new Uint8Array(0), pos: 0, name });
+          return fd;
         }
         if (typeof CDVD !== 'undefined' && CDVD.loaded) {
           const data = CDVD.readFile(name);
@@ -77,15 +84,17 @@ function attachIOP(cpu, kernel, log) {
       if (fn === 3) {
         const fd = rd(send), p = rd(send + 4), n = Math.min(rd(send + 8), 4096);
         if (fd === 1 || fd === 2) {
-          for (let i = 0; i < n; i++) text += String.fromCharCode(cpu.read8(p + i));
-          const lines = text.split('\n'); text = lines.pop();
+          for (let i = 0; i < n; i++) text += String.fromCharCode(cpu.read8((p + i) >>> 0));
+          const lines = text.split('\n');
+          text = lines.pop();
           lines.forEach((l) => { if (l.trim()) log('[tty] ' + l); });
         }
         return n;
       }
       if (fn === 4) {
         const fd = rd(send), off = rd(send + 4) | 0, whence = rd(send + 8);
-        const f = fds.get(fd); if (!f) return -19;
+        const f = fds.get(fd);
+        if (!f) return -19;
         if (whence === 0) f.pos = off;
         else if (whence === 1) f.pos += off;
         else if (whence === 2) f.pos = f.data.length + off;
@@ -112,43 +121,68 @@ function attachIOP(cpu, kernel, log) {
       }
       return 0;
     }
+
     const disc = typeof CDVD !== 'undefined' && CDVD.loaded;
-    // sceCdGetDiskType: 0x14 = DVD de PS2, 0x12 = CD de PS2 (imagen .bin), 0 = sin disco
-    if (sid === 0x80000593 && fn === 3) return !disc ? 0 : CDVD.sectorSize === 2352 ? 0x12 : 0x14;
     if (sid === 0x8000059A) return 2; // sceCdDiskReady: SCECdComplete
+
     if (sid === 0x80000597 && send) { // sceCdSearchFile
-      // el tamaño del paquete varía según la versión de la biblioteca
       const off = [32, 36, 40].find((o) => /^[\\\/]/.test(readString(send + o, 2))) ?? 36;
       const name = readString(send + off), dest = rd(send + off + 256);
       const info = disc ? CDVD.files.get(CDVD.normalize(name)) : null;
       log('[IOP] buscar archivo ' + name + (info ? ' -> LBA ' + info.lba : disc ? ' -> no existe' : ' -> no hay ISO cargada'));
       if (!info || !dest) return 0;
-      wr(dest, info.lba); wr(dest + 4, info.size);
+      wr(dest, info.lba);
+      wr(dest + 4, info.size);
       const base = CDVD.normalize(name).split('/').pop() + ';1';
-      for (let i = 0; i < 16; i++) cpu.write8(dest + 8 + i, i < 15 ? base.charCodeAt(i) || 0 : 0);
+      for (let i = 0; i < 16; i++) cpu.write8((dest + 8 + i) >>> 0, i < 15 ? base.charCodeAt(i) || 0 : 0);
       return 1;
     }
-    if (sid === 0x80000595 && fn === 1 && send) { // sceCdRead
-      const key = rd(send) + ':' + rd(send + 4), data = sectors.get(key), buf = rd(send + 8);
-      if (!data || !buf) { log('[IOP] sceCdRead sin datos, LBA:cantidad ' + key); return 0; }
-      writeBytes(buf, data);
-      sectors.delete(key);
+
+    if (sid === 0x80000595) { // cdvd-n (sceCdRead / CdSync / CdReadChain)
+      if (fn === 1 && send) {
+        const lsn = rd(send), count = rd(send + 4), buf = rd(send + 8);
+        const key = lsn + ':' + count;
+        const data = sectors.get(key);
+        if (!data || !buf) {
+          const m = (misses.get(key) || 0) + 1;
+          misses.set(key, m);
+          if (m <= 2) log('[IOP] sceCdRead sin datos, LBA:cantidad ' + key + ' (intento ' + m + ')');
+          if (recv && recvSize >= 8) wr(recv + 4, m > 5 ? 0x10 : 0);
+          return m > 5 ? 0 : 1;
+        }
+        writeBytes(buf, data);
+        sectors.delete(key);
+        misses.delete(key);
+        if (recv && recvSize >= 8) wr(recv + 4, 0);
+        return 1;
+      }
+      if (recv && recvSize >= 8) wr(recv + 4, 0); // sin error pendiente
       return 1;
     }
+
+    if (sid === 0x80000593) { // cdvd-s (sceCdSync / sceCdGetDiskType / sceCdStatus / sceCdError)
+      once('cdvds' + fn, 'cdvd-s #' + fn);
+      if (fn === 4 && recv && recvSize >= 8) {
+        // sceCdGetDiskType: 0x14 = SCECdPS2DVD
+        wr(recv + 4, 0x14);
+        return 0x14;
+      }
+      if (recv && recvSize >= 8) wr(recv + 4, 0);
+      return 1;
+    }
+
     if (sid >= 0x80000590 && sid <= 0x800005FF) {
       once('cdvd' + fn, 'cdvd #' + fn);
-      if (recv && recvSize >= 8) { wr(recv + 4, 0x14); }
+      if (recv && recvSize >= 8) wr(recv + 4, 0x14);
       return 1;
     }
+
     once('unk' + sid + ':' + fn, 'servicio desconocido ' + (NAMES[sid] || '0x' + hex(sid)) + ' #' + fn + ' -> 0');
     return 0;
   }
 
   function finish(c, pkt, client) {
-    wr(pkt, 0); // psend = 0: paquete completado
-    // Liberar el paquete (rec_id en +16); si no, la biblioteca se queda sin paquetes
-    if ((rd(pkt + 20) & 0x1FFFFFFF) === (pkt & 0x1FFFFFFF)) wr(pkt + 16, 0);
-    // SifRpcClientData: end_function en +28, end_param en +32
+    wr(pkt, 0);
     const end = client ? rd(client + 28) : 0;
     if (end >= 0x80000 && end < 0x02000000 && !(end & 3)) {
       pending.push({ fn: end, arg: rd(client + 32) });
@@ -157,15 +191,15 @@ function attachIOP(cpu, kernel, log) {
     const sema = client ? rd(client + 8) : 0;
     if ((sema | 0) > 0) {
       const v1 = c.get(3), a0 = c.get(4);
-      c.set(3, -0x43); c.set(4, sema); kernel.handler(c);
-      c.set(3, v1); c.set(4, a0);
+      c.set(3, -0x43);
+      c.set(4, sema);
+      kernel.handler(c);
+      c.set(3, v1);
+      c.set(4, a0);
     }
   }
 
   function command(c, pkt, send) {
-    // Layout estándar: header {psend, command, size, reserved}
-    // bind: {header, client, sid}   call: {header, client, fn, sendSize, recv, recvSize, ...}
-    // Layout viejo de este proyecto: command en +8, client en +28, sid/fn en +32
     const std = [CMD.BIND, CMD.CALL, CMD.RDATA].includes(rd(pkt + 4));
     const cid = std ? rd(pkt + 4) : rd(pkt + 8);
     const client = std ? rd(pkt + 16) : rd(pkt + 28);
@@ -173,8 +207,9 @@ function attachIOP(cpu, kernel, log) {
       const sid = (std ? rd(pkt + 20) : rd(pkt + 32)) >>> 0;
       sids.set(client, sid);
       once('b' + sid, 'conectado: ' + (NAMES[sid] || '0x' + hex(sid)) + ' client=0x' + hex(client));
-      // SifRpcClientData: server en +36 aprox.; escribir en varias posiciones conocidas
-      wr(client + 36, 0x1000 + sids.size); wr(client + 20, 0x2000); wr(client + 24, 0x3000);
+      wr(client + 36, 0x1000 + sids.size);
+      wr(client + 20, 0x2000);
+      wr(client + 24, 0x3000);
       wr(client + 16, 0x1000 + sids.size);
     } else if (cid === CMD.CALL) {
       const sid = sids.get(client);
@@ -197,7 +232,6 @@ function attachIOP(cpu, kernel, log) {
     finish(c, pkt, client);
   }
 
-  // Si el juego pide un archivo aún no leído, se repite el syscall cuando llegue
   function waitForDisc(c, list, count) {
     if (typeof CDVD === 'undefined' || !CDVD.loaded) return false;
     let data = 0;
@@ -209,12 +243,19 @@ function attachIOP(cpu, kernel, log) {
       const fn = std ? rd(src + 20) : rd(src + 32);
       if (sid === 0x80000595 && fn === 1 && data) {
         const lsn = rd(data), n = rd(data + 4), key = lsn + ':' + n;
-        if (sectors.has(key) || !n || n > 8192) continue;
+        if (sectors.has(key) || (misses.get(key) || 0) > 5 || !n || n > 8192) continue;
         const k = kernel.state();
-        c.pc = c.lastPc >>> 0; c.npc = (c.lastPc + 4) >>> 0;
-        k.ioPending = CDVD.readSectors(lsn, n)
-          .then((d) => sectors.set(key, d))
-          .catch((e) => { log('[IOP] error de disco: ' + e.message); sectors.set(key, null); })
+        c.pc = c.lastPc >>> 0;
+        c.npc = (c.lastPc + 4) >>> 0;
+        k.ioPending = CDVD.readSectorsSafe(lsn, n)
+          .then((d) => {
+            if (d) sectors.set(key, d);
+            else misses.set(key, (misses.get(key) || 0) + 1);
+          })
+          .catch((e) => {
+            log('[IOP] error de disco: ' + e.message);
+            misses.set(key, (misses.get(key) || 0) + 1);
+          })
           .then(() => { k.ioPending = null; });
         return true;
       }
@@ -223,16 +264,18 @@ function attachIOP(cpu, kernel, log) {
       const key = CDVD.normalize(name);
       if (!CDVD.files.has(key) || CDVD.readFile(name)) continue;
       const k = kernel.state();
-      c.pc = c.lastPc >>> 0; c.npc = (c.lastPc + 4) >>> 0;
+      c.pc = c.lastPc >>> 0;
+      c.npc = (c.lastPc + 4) >>> 0;
       k.ioPending = CDVD.preload(name)
-        .catch((e) => { log('[IOP] error de disco: ' + e.message); CDVD.files.delete(key); })
+        .catch((e) => {
+          log('[IOP] error de disco: ' + e.message);
+          CDVD.files.delete(key);
+        })
         .then(() => { k.ioPending = null; });
       return true;
     }
     return false;
   }
-
-  log('[IOP] versión 16.2');
 
   return (c) => {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
@@ -240,7 +283,10 @@ function attachIOP(cpu, kernel, log) {
     if (n === 0x6E) return;
     if (n === 0x04) log('[IOP] el programa llamó a Exit(' + c.get(4) + ')');
     if (n === 0x76) return c.set(2, -1);
-    if (n === 0x6F) { for (let i = 0; i < c.get(5); i++) c.write8(a0 + i, 0); return c.set(2, 0); }
+    if (n === 0x6F) {
+      for (let i = 0; i < c.get(5); i++) c.write8((a0 + i) >>> 0, 0);
+      return c.set(2, 0);
+    }
     if (n === 0x77) {
       const count = c.get(5);
       if (waitForDisc(c, a0, count)) return;
@@ -259,11 +305,16 @@ function attachIOP(cpu, kernel, log) {
         else data = src;
       }
     }
-    try { kernel.handler(c); } catch (e) {
+    try {
+      kernel.handler(c);
+    } catch (e) {
       if (!/Syscall sin implementar/.test(e.message)) throw e;
-      once('s' + n, 'syscall 0x' + n.toString(16) + ' ignorada (devuelve 0)'); c.set(2, 0);
+      once('s' + n, 'syscall 0x' + n.toString(16) + ' ignorada (devuelve 0)');
+      c.set(2, 0);
     }
-    // Los avisos se ejecutan cuando el syscall ya terminó
-    while (pending.length) { const p = pending.shift(); kernel.callGuest(p.fn, p.arg, c.get(28)); }
+    while (pending.length) {
+      const p = pending.shift();
+      kernel.callGuest(p.fn, p.arg, c.get(28));
+    }
   };
 }
