@@ -130,6 +130,24 @@ test('IOP HLE: SifDmaStat y SifStopDma llegan al kernel en vez de ignorarse', ()
   assert.deepEqual(Array.from(result), [1, -1, false, 1]);
 });
 
+test('IOP HLE: RESET_CMD reinicia servicios y INIT_CMD opt=1 marca evento RPC', () => {
+  const result = evalIn(`(() => {
+    const c = new R5900(); const k = createKernel(c, () => {}); c.syscall = attachIOP(c, k, () => {});
+    const d = 0x1000, resetPkt = 0x2000, initPkt = 0x3000;
+    c.write32(d, resetPkt); c.write32(d+4, 0); c.write32(d+8, 104); c.write32(d+12, 0x44);
+    c.write32(resetPkt, 104); c.write32(resetPkt+4, 0); c.write32(resetPkt+8, 0x80000003); c.write32(resetPkt+12, 0);
+    c.write32(resetPkt+16, 0); c.write32(resetPkt+20, 0);
+    c.set(3, 0x77); c.set(4, d); c.set(5, 1); c.syscall(c);
+    const afterReset = k.state().iopHle.bootState;
+    c.write32(d, initPkt); c.write32(d+4, 0); c.write32(d+8, 16); c.write32(d+12, 0x44);
+    c.write32(initPkt, 16); c.write32(initPkt+4, 0); c.write32(initPkt+8, 0x80000002); c.write32(initPkt+12, 1);
+    c.set(3, 0x77); c.set(4, d); c.set(5, 1); c.syscall(c);
+    const h = k.state().iopHle;
+    return [k.state().iopResetRequests, afterReset, h.initOpt1, h.events, h.rpcReady, h.bootState];
+  })()`);
+  assert.deepEqual(Array.from(result), [1, 'reset-requested-no-bios-or-irx', 1, 0x800, true, 'sifrpc-init-signalled-hle']);
+});
+
 test('SIF: los registros de software y hardware no colisionan', () => {
   const result = evalIn(`(() => { const c=new R5900(); const k=createKernel(c,()=>{}); c.set(3,0x79); c.set(4,0x80000001|0); c.set(5,0x12345678); k.handler(c); c.set(3,0x7A); c.set(4,0x80000001|0); k.handler(c); const sys=c.get(2)>>>0; c.set(3,0x79); c.set(4,4); c.set(5,0x10000); k.handler(c); c.set(3,0x7A); c.set(4,4); k.handler(c); return [sys,c.get(2)>>>0]; })()`);
   assert.deepEqual(Array.from(result), [0x12345678, 0x70000]);

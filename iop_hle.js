@@ -1,6 +1,6 @@
 // iop_hle.js — IOP simulado (SIF RPC) v14.6: ACK UDNL/SIFCMD + SIFCMD flags + anti-spam EndOfHeap
 function attachIOP(cpu, kernel, log) {
-  const CMD = { BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
+  const CMD = { CHANGE_SADDR: 0x80000000, SET_SREG: 0x80000001, INIT_CMD: 0x80000002, RESET_CMD: 0x80000003, BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
   const NAMES = {
     0x80000001: 'fileio', 0x80000003: 'sifcmd/heap', 0x80000006: 'loadfile',
     0x80000100: 'pad', 0x80000101: 'pad2', 0x8000011F: 'pad2',
@@ -15,6 +15,8 @@ function attachIOP(cpu, kernel, log) {
   kernel.state().rpcStats = stats;
   let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0, heapCalls = 0;
   const heapSites = new Map();
+  const sifHle = { generation: 0, resetRequests: 0, initOpt0: 0, initOpt1: 0, receiveBuffer: 0, events: 0, rpcReady: false, softwareRegs: new Uint32Array(32), bootState: 'cold' };
+  kernel.state().iopHle = sifHle;
 
   const rd = (a) => cpu.read32(a >>> 0) >>> 0;
   const wr = (a, v) => cpu.write32(a >>> 0, v >>> 0);
@@ -33,6 +35,62 @@ function attachIOP(cpu, kernel, log) {
   function writeBytes(ptr, bytes, offset = 0, count = bytes.length) {
     const base = ptr >>> 0;
     for (let i = 0; i < count; i++) cpu.write8((base + i) >>> 0, bytes[offset + i] || 0);
+  }
+
+  // Procesa los comandos del protocolo SIF que puede atender este HLE.
+  // No ejecuta BIOS/IRX ni inventa una RAM IOP: solo modela estado y eventos.
+  function handleSifSystemCommand(src, size) {
+    const cid = rd(src + 8);
+    const opt = rd(src + 12);
+    const st = kernel.state();
+    if (cid === CMD.RESET_CMD && size >= 24) {
+      const argLen = Math.min(rd(src + 16), 80, Math.max(0, size - 24));
+      const mode = rd(src + 20);
+      let bootArg = '';
+      for (let i = 0; i < argLen; i++) {
+        const ch = cpu.read8((src + 24 + i) >>> 0);
+        if (!ch) break;
+        bootArg += String.fromCharCode(ch);
+      }
+      sifHle.generation++;
+      sifHle.resetRequests++;
+      sifHle.events = 0;
+      sifHle.receiveBuffer = 0;
+      sifHle.rpcReady = false;
+      sifHle.bootState = 'reset-requested-no-bios-or-irx';
+      sids.clear(); fds.clear(); pending.length = 0; sectors.clear(); misses.clear(); stats.clear();
+      modId = 1; heap = 0x100000; nextFd = 3; text = '';
+      st.iopResetRequests = sifHle.resetRequests;
+      log('[IOP] RESET_CMD HLE gen=' + sifHle.generation + ' mode=0x' + hex(mode) + ' arg= + bootArg + ; servicios IOP reiniciados, BIOS/IRX no ejecutados');
+      return true;
+    }
+    if (cid === CMD.INIT_CMD) {
+      if (opt === 0) {
+        sifHle.initOpt0++;
+        sifHle.events |= 0x100;
+        sifHle.bootState = 'sifcmd-buffer-negotiated';
+        if (size >= 20) sifHle.receiveBuffer = rd(src + 16);
+        log('[IOP] SIF_CMD_INIT_CMD opt=0; evento IOP 0x100, buffer=0x' + hex(sifHle.receiveBuffer));
+      } else {
+        sifHle.initOpt1++;
+        sifHle.events |= 0x800;
+        sifHle.rpcReady = true;
+        sifHle.bootState = 'sifrpc-init-signalled-hle';
+        log('[IOP] SIF_CMD_INIT_CMD opt=1; evento IOP 0x800 (finalización SIF/RPC HLE)');
+      }
+      return true;
+    }
+    if (cid === CMD.CHANGE_SADDR && size >= 20) {
+      sifHle.receiveBuffer = rd(src + 16);
+      log('[IOP] SIF_CMD_CHANGE_SADDR buffer=0x' + hex(sifHle.receiveBuffer));
+      return true;
+    }
+    if (cid === CMD.SET_SREG && size >= 24) {
+      const index = rd(src + 12) & 31;
+      sifHle.softwareRegs[index] = rd(src + 16);
+      return true;
+    }
+    return false;
   }
 
   function service(sid, fn, send, recv, recvSize) {
@@ -313,16 +371,11 @@ function attachIOP(cpu, kernel, log) {
               ' size=' + size + ' pkt: ' +
               Array.from({ length: 10 }, (_, j) => hex(rd(src + j * 4))).join(' '));
         }
-        if (cmd3 === 0x80000003 && size >= 64) {
-          // 0x80000003 es SIF_CMD_RESET_CMD (solicitud de reinicio del IOP).
-          // El runtime no contiene un IOP ejecutable; se expone el evento y las
-          // banderas de estado existentes sin fingir una respuesta RPC.
-          const st = kernel.state();
-          st.sifRegs[4] = ((st.sifRegs[4] || 0) | 0x00040000) >>> 0;
-          st.iopResetRequests = (st.iopResetRequests || 0) + 1;
-          once('iop_reset_req', 'SIF_CMD_RESET_CMD recibido; BOOTEND señalado (reinicio IOP HLE no ejecutado)');
-        }
         const cid4 = rd(src + 4), cid8 = cmd3;
+        if (handleSifSystemCommand(src, size)) {
+          data = src;
+          continue;
+        }
         if ([CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid4) ||
             [CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid8)) command(c, src, data);
         else data = src;

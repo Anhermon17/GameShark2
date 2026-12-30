@@ -1,4 +1,4 @@
-// Kernel HLE v12.9 — SIF DMA lifecycle, VIF1/GIF telemetry and diagnostics
+// Kernel HLE v12.10 — SIF DMA lifecycle, VIF1/GIF telemetry and diagnostics
 const SYSCALL_NAMES = {
   0x01:'ResetEE',0x02:'SetGsCrt',0x04:'Exit',0x06:'LoadExecPS2',0x07:'ExecPS2',
   0x10:'AddIntcHandler',0x11:'RemoveIntcHandler',0x12:'AddDmacHandler',0x13:'RemoveDmacHandler',
@@ -34,7 +34,7 @@ const CHCR = { DIR_FROMMEM:1, MOD_NORMAL:0, MOD_CHAIN:1, MOD_ILEAVE:2, STR:1<<8 
 const TH = { RUN:0, READY:1, WAIT:2, SLEEP:3, SUSP:4, ZOMBIE:5 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v12.9 — SIF DMA lifecycle + VIF/GIF telemetry]');
+  log('[kernel_v12.10 — SIF DMA lifecycle + VIF/GIF telemetry]');
   const k = {
     sp:0,heapEnd:0,imr:0n,nextId:1,semas:new Map(),threads:new Map(),
     mainThreadId:1,currentThread:1,intr:0,intrMask:0,dmacMask:0,ioPending:null,
@@ -610,7 +610,7 @@ function createKernel(cpu, log) {
   }
 
   return {
-    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.9',
+    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.10',
     reset() {
       Object.assign(k, {
         sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,

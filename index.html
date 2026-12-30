@@ -63,15 +63,15 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=164"></script>
-<script src="ps2_mmi.js?v=164"></script>
-<script src="vu_v12.js?v=164"></script>
-<script src="kernel_v12.js?v=164"></script>
-<script src="gs.js?v=164"></script>
-<script src="hardware.js?v=164"></script>
-<script src="iop_hle.js?v=164"></script>
-<script src="cdvd.js?v=164"></script>
-<script src="input.js?v=164"></script>
+<script src="r5900.js?v=165"></script>
+<script src="ps2_mmi.js?v=165"></script>
+<script src="vu_v12.js?v=165"></script>
+<script src="kernel_v12.js?v=165"></script>
+<script src="gs.js?v=165"></script>
+<script src="hardware.js?v=165"></script>
+<script src="iop_hle.js?v=165"></script>
+<script src="cdvd.js?v=165"></script>
+<script src="input.js?v=165"></script>
 <script>
 const cpu = new R5900();
 const $ = (id) => document.getElementById(id);
@@ -130,7 +130,7 @@ VU1.onXGKick = (addr) => {
 
 const verSpan = $('ver-kernel');
 const verBadge = $('ver-badge');
-if (kernel.version === 'v12.9' || kernel.version === 'v12.8' || kernel.version === 'v12.7' || kernel.version === 'v12.6') {
+if (kernel.version === 'v12.10' || kernel.version === 'v12.9' || kernel.version === 'v12.8' || kernel.version === 'v12.7' || kernel.version === 'v12.6') {
   verSpan.textContent = kernel.version + ' ✓';
   verBadge.style.background = '#22c55e';
 } else {
@@ -261,6 +261,7 @@ $('bios').addEventListener('change', async (e) => {
 });
 
 let running = false, frameCount = 0, lastWatch = 0, dumpedPc = 0, rafId = 0;
+let hotPcLast = -1, hotPcRepeat = 0, hotPcReported = new Set(), hotPcLastSteps = 0;
 
 function dumpCode(label, center, before, after) {
   log('[dump] ' + label + ' 0x' + hex(center));
@@ -323,6 +324,22 @@ function runFrame() {
     log('[watch] pc=0x' + hex(cpu.pc) + ' steps=' + cpu.steps + ' vsync=' + st.vsync +
         ' hilos=' + [...st.threads.values()].map((t) => t.id + ':' + t.status).join(',') +
         ' semas=' + [...st.semas.entries()].map(([id, s]) => id + ':' + s.count).join(','));
+    if (cpu.pc === hotPcLast && cpu.steps > hotPcLastSteps) hotPcRepeat++;
+    else { hotPcLast = cpu.pc; hotPcRepeat = 0; }
+    hotPcLastSteps = cpu.steps;
+    if (hotPcRepeat >= 1 && !hotPcReported.has(cpu.pc)) {
+      hotPcReported.add(cpu.pc);
+      let ins = 0; try { ins = cpu.read32(cpu.pc) >>> 0; } catch (e) {}
+      const op = ins >>> 26, rs = (ins >>> 21) & 31, rt = (ins >>> 16) & 31, rd = (ins >>> 11) & 31, fn = ins & 63;
+      const specialNames = { 0x00:'SLL',0x02:'SRL',0x03:'SRA',0x08:'JR',0x09:'JALR',0x0C:'SYSCALL',0x10:'MFHI',0x12:'MFLO',0x18:'MULT',0x19:'MULTU',0x21:'ADDU',0x23:'SUBU',0x24:'AND',0x25:'OR',0x26:'XOR',0x2A:'SLT',0x2B:'SLTU' };
+      const opNames = { 0x02:'J',0x03:'JAL',0x04:'BEQ',0x05:'BNE',0x06:'BLEZ',0x07:'BGTZ',0x09:'ADDIU',0x0A:'SLTI',0x0B:'SLTIU',0x0C:'ANDI',0x0D:'ORI',0x0F:'LUI',0x23:'LW',0x2B:'SW',0x37:'LD',0x3F:'SD' };
+      const mnemonic = op === 0 ? (specialNames[fn] || 'SPECIAL') : (opNames[op] || ('OP' + op.toString(16)));
+      log('[hotloop] PC=0x' + hex(cpu.pc) + ' repetido en muestras; ins=0x' + hex(ins) + ' ' + mnemonic + ' rs=' + rs + ' rt=' + rt + ' rd=' + rd + ' imm=0x' + hex(ins & 0xFFFF));
+      dumpCode('hotloop', cpu.pc, 16, 16);
+      const watchRegs = [2,3,4,5,6,7,8,9,16,17,18,19,20,21,22,23,28,29,31];
+      log('[hotloop] regs ' + watchRegs.map(i => REG_NAMES[i] + '=0x' + hex(cpu.get(i))).join(' '));
+      log('[hotloop] SIF regs=' + JSON.stringify(st.sifRegs || {}) + ' sys=' + JSON.stringify(st.sifSysRegs || {}) + ' iopHle=' + JSON.stringify(st.iopHle ? {generation:st.iopHle.generation,bootState:st.iopHle.bootState,events:st.iopHle.events,rpcReady:st.iopHle.rpcReady,receiveBuffer:st.iopHle.receiveBuffer} : null));
+    }
     log('[hw] DMAC starts(ch:n)=' + dmacStarted + ' QWC(ch:n)=' + dmacQwc + ' words(ch:n)=' + dmacWords);
     log('[hw] VIF1 words=' + (hs.vif1Words || 0) + ' commands=' + (hs.vif1Commands || 0) +
         ' UNPACK=' + (hs.vif1UnpackCommands || 0) + ' MPG words=' + (hs.vif1MpgWords || 0) +

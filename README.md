@@ -44,7 +44,7 @@ Este proyecto sigue siendo un emulador HLE en desarrollo, no una implementación
 ## Pruebas incluidas
 
 - `tests.html`: 18/18 pruebas existentes de MMI, carga VU0, traps e input.
-- `tests_node.js`: 26 pruebas de ELF, LL/SC, LLD/SCD, COP1, GS/GIF, SIF DMA, DMAC/VIF1, ISO/BIN Mode 1 y Mode 2, y lecturas CDVD de gran tamaño.
+- `tests_node.js`: 28 pruebas de ELF, LL/SC, LLD/SCD, COP1, GS/GIF, SIF DMA, comandos SIF HLE, DMAC/VIF1, ISO/BIN Mode 1 y Mode 2, y lecturas CDVD de gran tamaño.
 
 
 ## v12.9 — Diagnóstico real de hardware y SIF DMA
@@ -56,3 +56,14 @@ Este proyecto sigue siendo un emulador HLE en desarrollo, no una implementación
 - Mapea registros SIF físicos y de software por separado.
 - Identifica `0x80000003` como `SIF_CMD_RESET_CMD`; se registra y se marca BOOTEND, pero no se afirma que se haya reiniciado un IOP real.
 - EndOfHeap ahora informa el PC/RA del sitio de llamada y el número de repeticiones, sin cambiar el valor legítimo devuelto por el kernel.
+
+
+## v12.10 — SIF system-command HLE and hot-loop diagnostics
+
+- `iop_hle.js` now recognizes SIF system commands `CHANGE_SADDR`, `SET_SREG`, `INIT_CMD` and `RESET_CMD` in EE SIF DMA packets.
+- `RESET_CMD` resets HLE-side RPC/file/module bookkeeping and records a new IOP generation. It deliberately does **not** claim to boot the IOP BIOS or IRX modules; this package has no executable IOP core/BIOS boot pipeline.
+- `INIT_CMD opt=0/1` records the two documented IOP-side SIFCMD initialization events. `opt=1` is tracked as SIF/RPC HLE initialization signaling, not as proof of a real IOP OS.
+- The runtime emits a one-time hot-loop snapshot when the same EE PC is observed across consecutive telemetry samples: instruction word, nearby code, selected GPRs and SIF state.
+- Cache-busting script query changed to `v=165`.
+
+Validation: `node --check iop_hle.js`, `node tests_node.js`, and inline browser-script syntax check. These tests validate HLE protocol bookkeeping and diagnostics, not commercial-game compatibility.
