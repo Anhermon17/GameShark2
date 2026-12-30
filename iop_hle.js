@@ -161,6 +161,30 @@ function attachIOP(cpu, kernel, log) {
     finish(c, pkt, client);
   }
 
+  // Si el juego pide un archivo aún no leído, se repite el syscall cuando llegue
+  function waitForDisc(c, list, count) {
+    if (typeof CDVD === 'undefined' || !CDVD.loaded) return false;
+    let data = 0;
+    for (let i = 0; i < count; i++) {
+      const src = rd(list + i * 16);
+      const std = rd(src + 4) === CMD.CALL;
+      if (!std && rd(src + 8) !== CMD.CALL) { data = src; continue; }
+      const sid = sids.get(std ? rd(src + 16) : rd(src + 28));
+      const fn = std ? rd(src + 20) : rd(src + 32);
+      if (sid !== 0x80000001 || (fn !== 0 && fn !== 12) || !data) continue;
+      const name = readString(rd(data));
+      const key = CDVD.normalize(name);
+      if (!CDVD.files.has(key) || CDVD.readFile(name)) continue;
+      const k = kernel.state();
+      c.pc = c.lastPc >>> 0; c.npc = (c.lastPc + 4) >>> 0;
+      k.ioPending = CDVD.preload(name)
+        .catch((e) => { log('[IOP] error de disco: ' + e.message); CDVD.files.delete(key); })
+        .then(() => { k.ioPending = null; });
+      return true;
+    }
+    return false;
+  }
+
   return (c) => {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
     if (n === 0x7A && a0 === 0x80000002) return c.set(2, 1);
@@ -170,6 +194,7 @@ function attachIOP(cpu, kernel, log) {
     if (n === 0x6F) { for (let i = 0; i < c.get(5); i++) c.write8(a0 + i, 0); return c.set(2, 0); }
     if (n === 0x77) {
       const count = c.get(5);
+      if (waitForDisc(c, a0, count)) return;
       let data = 0;
       for (let i = 0; i < count; i++) {
         const src = rd(a0 + i * 16);

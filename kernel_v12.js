@@ -22,7 +22,7 @@ const HW={
   INTC_STAT:0x0F000,INTC_MASK:0x0F010,
   VIF0_STAT:0x03800,VIF0_NUM:0x03850,VIF0_BASE:0x03890,VIF0_OFST:0x038A0,
   VIF1_STAT:0x03C00,VIF1_NUM:0x03C50,VIF1_BASE:0x03C90,VIF1_OFST:0x03CA0,
-  GIF_STAT:0x03000,GS_PMODE:0x12000,GS_BGCOLOR:0x120E0,GS_CSR:0x12040,GS_IMR:0x12100,
+  GIF_STAT:0x03000,GS_PMODE:0x12000,GS_BGCOLOR:0x120E0,GS_CSR:0x13000,GS_IMR:0x13010,
   GS_DISPFB1:0x12070,GS_DISPLAY1:0x12080,
   SIF_MSCOM:0x0F200,SIF_SMCOM:0x0F210,SIF_MSFLG:0x0F220,SIF_SMFLG:0x0F230,SIF_CTRL:0x0F240,
 };
@@ -37,7 +37,7 @@ function createKernel(cpu,log){
   log('[kernel_v12.6 — SifGetReg 0x60000]');
   const k={
     sp:0,heapEnd:0,imr:0n,nextId:1,semas:new Map(),threads:new Map(),
-    mainThreadId:1,currentThread:1,intr:0,intrMask:0,
+    mainThreadId:1,currentThread:1,intr:0,intrMask:0,dmacMask:0,ioPending:null,
     timers:[{count:0},{count:0},{count:0},{count:0}],
     dmacCh:Array.from({length:10},()=>({chcr:0,madr:0,qwc:0,tadr:0,asr0:0,asr1:0,active:false,chainStack:[]})),
     dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
@@ -54,7 +54,8 @@ function createKernel(cpu,log){
   function saveCurrent(){
     if(!SCHED.current)return;
     const t=k.threads.get(SCHED.current); if(!t)return;
-    t.ctx={pc:cpu.pc,npc:cpu.npc,hi:cpu.hi,lo:cpu.lo,gpr:cpu.gpr.slice(),fpr:cpu.fpr.slice()};
+    t.ctx={pc:cpu.pc,npc:cpu.npc,hi:cpu.hi,lo:cpu.lo,hi1:cpu.hi1,lo1:cpu.lo1,sa:cpu.sa,
+      facc:cpu.facc,fpcond:cpu.fpcond,gpr:cpu.gpr.slice(),fpr:cpu.fpr.slice()};
   }
   function loadThread(id){
     const t=k.threads.get(id); if(!t)return;
@@ -66,6 +67,7 @@ function createKernel(cpu,log){
     }else{
       cpu.pc=t.ctx.pc;cpu.npc=t.ctx.npc;cpu.hi=t.ctx.hi;cpu.lo=t.ctx.lo;
       cpu.gpr.set(t.ctx.gpr);cpu.fpr.set(t.ctx.fpr);
+      cpu.hi1=t.ctx.hi1;cpu.lo1=t.ctx.lo1;cpu.sa=t.ctx.sa;cpu.facc=t.ctx.facc;cpu.fpcond=t.ctx.fpcond;
     }
     SCHED.current=id;k.currentThread=id;t.status=TH.RUN;
   }
@@ -170,18 +172,18 @@ function createKernel(cpu,log){
     if(!isChain){
       const qwc=c.qwc;
       if(qwc===0){c.active=false;c.chcr&=~CHCR.STR;k.dmacStat|=(1<<ch);return true;}
-      const madr=c.madr;
+      const madr=(c.madr&0x1FFFFFF0)>>>0;
       for(let i=0;i<qwc;i++){
         const base=madr+i*16;
         dmacSendToPeripheral(ch,
           cpu.dv.getUint32(base,true),cpu.dv.getUint32(base+4,true),
           cpu.dv.getUint32(base+8,true),cpu.dv.getUint32(base+12,true));
       }
-      c.madr=(madr+qwc*16)>>>0;c.qwc=0;c.active=false;c.chcr&=~CHCR.STR;k.dmacStat|=(1<<ch);
+      c.madr=(c.madr+qwc*16)>>>0;c.qwc=0;c.active=false;c.chcr&=~CHCR.STR;k.dmacStat|=(1<<ch);
       log('  DMAC ch'+ch+': normal completada, QWC='+qwc);
       return true;
     }
-    const tag=c.tadr>>>0,lo=cpu.dv.getUint32(tag,true),addr=cpu.dv.getUint32(tag+4,true)&0x1FFFFFF0;
+    const tag=(c.tadr&0x1FFFFFF0)>>>0,lo=cpu.dv.getUint32(tag,true),addr=cpu.dv.getUint32(tag+4,true)&0x1FFFFFF0;
     const qwc=lo&0xFFFF,id=(lo>>>28)&7,next=tag+16;
     const data=(id===0||id===3||id===4)?addr:next;
     if(ch===1&&(c.chcr&0x40)){
@@ -225,7 +227,7 @@ function createKernel(cpu,log){
     if(off===DMAC.STAT){k.dmacStat&=~v;return;}
     if(off===HW.INTC_STAT)k.intr&=~v;
     else if(off===HW.INTC_MASK)k.intrMask=v;
-    else if(off===HW.GS_CSR)k.gsCsr=v;
+    else if(off===HW.GS_CSR)k.gsCsr=v; // GS.writePriv borra los bits
     else if(off===HW.GS_IMR)k.gsImr=v;
     else if(off===HW.GS_PMODE)k.gsPmode=v;
     else if(off===HW.GS_BGCOLOR)k.gsBgcolor=v;
@@ -254,6 +256,19 @@ function createKernel(cpu,log){
     if(ch>=0)origWrite32(addr,k.dmacCh[ch].chcr);
   };
 
+  // Registros de estado que el juego consulta en bucle
+  const origRead32=cpu.read32.bind(cpu);
+  cpu.read32=function(addr){
+    const a=(addr>>>0)&0x1FFFFFFF;
+    if(a>=0x10000000&&a<0x12002000){
+      if(a===0x12001000)return typeof GS!=='undefined'?(GS.csr>>>0):0;
+      if(a===0x1000F000)return k.intr>>>0;
+      if(a===0x1000E010)return ((k.dmacStat&0x3FF)|(k.dmacMask<<16))>>>0;
+      if(a<0x10002000&&(a&0x7FF)===0)return (cpu.steps>>>1)&0xFFFF; // TnCOUNT aproximado
+    }
+    return origRead32(addr);
+  };
+
   const userSys={},userRet=[];
   const H={
     0x01:()=>ret(0),
@@ -274,8 +289,8 @@ function createKernel(cpu,log){
     0x13:()=>ret(0),
     0x14:()=>{k.intrMask|=(1<<(arg(0)&15));ret(1);},
     0x15:()=>{k.intrMask&=~(1<<(arg(0)&15));ret(1);},
-    0x16:()=>{k.intrMask|=(1<<(arg(0)&15));ret(1);},
-    0x17:()=>{k.intrMask&=~(1<<(arg(0)&15));ret(1);},
+    0x16:()=>{k.dmacMask|=(1<<(arg(0)&15));ret(1);},
+    0x17:()=>{k.dmacMask&=~(1<<(arg(0)&15));ret(1);},
     0x18:()=>ret(0),0x19:()=>ret(0),
     0x20:()=>{
       const p=arg(0),id=k.nextId++;
@@ -322,7 +337,7 @@ function createKernel(cpu,log){
       ret(0);
     },
     0x29:()=>{const t=k.threads.get(arg(0));if(t){t.prio=arg(1);ret(0);}else ret(-1);},
-    0x2B:()=>{schedule();ret(0);},
+    0x2B:()=>{ret(0);schedule();},
     0x2F:()=>ret(k.currentThread),
     0x30:()=>{
       const id=arg(0),t=k.threads.get(id),p=arg(1);
@@ -335,14 +350,17 @@ function createKernel(cpu,log){
     0x32:()=>{
       const cur=SCHED.current;if(!cur)return ret(0);
       const t=k.threads.get(cur);if(!t)return ret(0);
-      t.status=TH.SLEEP;SCHED.sleeping.set(cur,{wakeAt:k.vsync+1});
-      saveCurrent();SCHED.current=null;schedule();ret(0);
+      ret(cur);
+      if(t.wakeups>0){t.wakeups--;return;}
+      t.status=TH.SLEEP;
+      saveCurrent();SCHED.current=null;schedule();
     },
     0x33:()=>{
-      const id=arg(0);if(!k.threads.get(id))return ret(-1);
-      SCHED.sleeping.delete(id);makeReady(id);ret(id);
+      const id=arg(0),t=k.threads.get(id);if(!t)return ret(-1);
+      if(t.status===TH.SLEEP)makeReady(id);else t.wakeups=(t.wakeups|0)+1;
+      ret(id);
     },
-    0x35:()=>{SCHED.sleeping.delete(arg(0));ret(k.threads.get(arg(0))?arg(0):-1);},
+    0x35:()=>{const t=k.threads.get(arg(0));if(!t)return ret(-1);const n=t.wakeups|0;t.wakeups=0;ret(n);},
     0x37:()=>{
       const id=arg(0),t=k.threads.get(id);if(!t)return ret(-1);
       t.status=TH.SUSP;SCHED.ready=SCHED.ready.filter(x=>x!==id);ret(id);
@@ -438,9 +456,9 @@ function createKernel(cpu,log){
   const INT_STACK=0x7F000,intc=[];
   let intSaved=null,intQueue=[];
   const snapshot=()=>({pc:cpu.pc,npc:cpu.npc,gpr:cpu.gpr.slice(),fpr:cpu.fpr.slice(),
-    hi:cpu.hi,lo:cpu.lo,hi1:cpu.hi1,lo1:cpu.lo1,sa:cpu.sa});
+    hi:cpu.hi,lo:cpu.lo,hi1:cpu.hi1,lo1:cpu.lo1,sa:cpu.sa,facc:cpu.facc,fpcond:cpu.fpcond});
   const restoreCtx=(c)=>{cpu.pc=c.pc;cpu.npc=c.npc;cpu.gpr.set(c.gpr);cpu.fpr.set(c.fpr);
-    cpu.hi=c.hi;cpu.lo=c.lo;cpu.hi1=c.hi1;cpu.lo1=c.lo1;cpu.sa=c.sa;};
+    cpu.hi=c.hi;cpu.lo=c.lo;cpu.hi1=c.hi1;cpu.lo1=c.lo1;cpu.sa=c.sa;cpu.facc=c.facc;cpu.fpcond=c.fpcond;};
   function nextHandler(){
     const h=intQueue.shift();if(!h)return false;
     cpu.write32(0x80000330,0x24037FFE);cpu.write32(0x80000334,0x0000000C);cpu.write32(0x80000338,0);
@@ -457,6 +475,7 @@ function createKernel(cpu,log){
     if(k.vsFlag1)cpu.write32(k.vsFlag1,1);
     if(k.vsFlag2)cpu.write32(k.vsFlag2,k.vsync&1);
     if(typeof GS!=='undefined')GS.csr|=8;
+    k.intr|=(1<<2); // INTC: inicio de VBLANK
     if(k.padProvider){
       const p=k.padProvider();
       cpu.write32(0x400,k.vsync);cpu.write32(0x404,p.buttons);cpu.write32(0x408,p.axes);
@@ -491,7 +510,7 @@ function createKernel(cpu,log){
     handler,HW,DMAC,schedule,version:'v12.6',
     reset(){
       Object.assign(k,{sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
-        intr:0,intrMask:0,dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
+        intr:0,intrMask:0,dmacMask:0,ioPending:null,dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
         vif0Stat:0,vif1Stat:0,gifStat:0,sifMscom:0,sifSmcom:0,sifMsflg:0,sifSmflg:0,
         sifCtrl:0,vsync:0,osd:0x34010});
       k.sifRegs={4:0x60000};
@@ -525,6 +544,7 @@ function createKernel(cpu,log){
           continue;
         }
         cpu.step();sinceSwitch++;
+        if(k.ioPending)break; // esperando datos del disco
         if(cpu.steps>=k.nextVSync){k.nextVSync=cpu.steps+k.stepsPerVSync;vsyncTick();}
         if(SCHED.ready.length>0&&!k.inIntr&&sinceSwitch>=SCHED.slice){schedule();sinceSwitch=0;}
       }
