@@ -123,9 +123,9 @@ function attachIOP(cpu, kernel, log) {
     }
 
     const disc = typeof CDVD !== 'undefined' && CDVD.loaded;
-    if (sid === 0x8000059A) return 2; // sceCdDiskReady: SCECdComplete
+    if (sid === 0x8000059A) return 2;
 
-    if (sid === 0x80000597 && send) { // sceCdSearchFile
+    if (sid === 0x80000597 && send) {
       const off = [32, 36, 40].find((o) => /^[\\\/]/.test(readString(send + o, 2))) ?? 36;
       const name = readString(send + off), dest = rd(send + off + 256);
       const info = disc ? CDVD.files.get(CDVD.normalize(name)) : null;
@@ -138,7 +138,7 @@ function attachIOP(cpu, kernel, log) {
       return 1;
     }
 
-    if (sid === 0x80000595) { // cdvd-n (sceCdRead / CdSync / CdReadChain)
+    if (sid === 0x80000595) {
       if (fn === 1 && send) {
         const lsn = rd(send), count = rd(send + 4), buf = rd(send + 8);
         const key = lsn + ':' + count;
@@ -156,14 +156,13 @@ function attachIOP(cpu, kernel, log) {
         if (recv && recvSize >= 8) wr(recv + 4, 0);
         return 1;
       }
-      if (recv && recvSize >= 8) wr(recv + 4, 0); // sin error pendiente
+      if (recv && recvSize >= 8) wr(recv + 4, 0);
       return 1;
     }
 
-    if (sid === 0x80000593) { // cdvd-s (sceCdSync / sceCdGetDiskType / sceCdStatus / sceCdError)
+    if (sid === 0x80000593) {
       once('cdvds' + fn, 'cdvd-s #' + fn);
       if (fn === 4 && recv && recvSize >= 8) {
-        // sceCdGetDiskType: 0x14 = SCECdPS2DVD
         wr(recv + 4, 0x14);
         return 0x14;
       }
@@ -190,10 +189,11 @@ function attachIOP(cpu, kernel, log) {
     }
     const sema = client ? rd(client + 8) : 0;
     if ((sema | 0) > 0) {
-      const v1 = c.get(3), a0 = c.get(4);
+      const v0 = c.get(2), v1 = c.get(3), a0 = c.get(4);
       c.set(3, -0x43);
       c.set(4, sema);
       kernel.handler(c);
+      c.set(2, v0);
       c.set(3, v1);
       c.set(4, a0);
     }
