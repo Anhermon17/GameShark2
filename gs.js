@@ -34,6 +34,8 @@ const GS = {
   },
 
   resetState() {
+    this.pmode = this.smode1 = this.smode2 = this.srfsm = this.siglbl = this.busdir = 0;
+    this.gifTag0 = this.gifTag1 = this.gifCnt = this.gifP3Cnt = this.gifP3Tag = 0;
     this.fbv = this.fbw = this.fbh = this.fbp = 0;
     this.dbv = this.dbw = this.dbh = this.dbp = 0;
     this.dispfb = this.dispfb1 = this.display1 = this.dispfb2 = this.display2 = this.bgcolor = 0;
@@ -256,7 +258,7 @@ const GS = {
       u = (bitsToFloat(this.stq.s) / (qv || 1)) * this.texW;
       v = (bitsToFloat(this.stq.t) / (qv || 1)) * this.texH;
     }
-    q.push({ x, y, u, v, color: this.curColor.slice(0, 3) });
+    q.push({ x, y, u, v, color: [this.curColor[0], this.curColor[1], this.curColor[2], this.curColor[3] ?? 0x80] });
     if (p === 6 && q.length === 2) { if (!noDraw) this.drawSprite(q[0], q[1]); q.length = 0; }
     else if (p >= 3 && p <= 5 && q.length === 3) {
       if (!noDraw) this.drawTriangle(q[0], q[1], q[2]);
@@ -298,7 +300,8 @@ const GS = {
           r = (a.color[0] * l0 + b.color[0] * l1 + c.color[0] * l2) | 0;
           g = (a.color[1] * l0 + b.color[1] * l1 + c.color[1] * l2) | 0;
           bl = (a.color[2] * l0 + b.color[2] * l1 + c.color[2] * l2) | 0;
-        } else { [r, g, bl] = a.color; }
+          al = (a.color[3] * l0 + b.color[3] * l1 + c.color[3] * l2) | 0;
+        } else { [r, g, bl, al] = a.color; }
         if (!this.alphaPass(al)) continue;
         const idx = y * W + x;
         if (blend) {
@@ -327,7 +330,7 @@ const GS = {
             a.v + (b.v - a.v) * (yy - ys) / Math.max(1, ye - ys)
           );
           r = tx & 255; g = (tx >>> 8) & 255; bl = (tx >>> 16) & 255; al = (tx >>> 24) & 255;
-        } else { [r, g, bl] = a.color; }
+        } else { [r, g, bl, al] = a.color; }
         if (!this.alphaPass(al)) continue;
         if (this.abe === 1) {
           const dst = fb[row + xx], sa = Math.min(1, al / 128);

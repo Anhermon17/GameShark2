@@ -1,4 +1,10 @@
-// hardware.js — Hito 16.2: PAD unificado con teclado, botones virtuales y Gamepad API
+// hardware.js — PAD unificado con teclado, botones virtuales y Gamepad API
+const KEYS_BY_BUTTON = {
+  UP:['ArrowUp'], RIGHT:['ArrowRight'], DOWN:['ArrowDown'], LEFT:['ArrowLeft'],
+  CROSS:['KeyZ','z'], CIRCLE:['KeyX','x'], SQUARE:['KeyA','a'], TRIANGLE:['KeyS','s'],
+  L1:['KeyQ','q'], R1:['KeyE','e'], L2:['Digit1','1'], R2:['Digit2','2'],
+  SELECT:['ShiftLeft','ShiftRight','shift'], START:['Enter','enter'],
+};
 class PS2Hardware {
   constructor(log) {
     this.log = log || (() => {});
@@ -42,55 +48,43 @@ class PS2Hardware {
   getPadButtonsMask() {
     let pressed = 0;
     const t = this.touchButtons;
-    if (t.has('UP')) pressed |= (1 << 4);
-    if (t.has('RIGHT')) pressed |= (1 << 5);
-    if (t.has('DOWN')) pressed |= (1 << 6);
-    if (t.has('LEFT')) pressed |= (1 << 7);
-    if (t.has('CROSS')) pressed |= (1 << 14);
-    if (t.has('CIRCLE')) pressed |= (1 << 13);
-    if (t.has('SQUARE')) pressed |= (1 << 15);
-    if (t.has('TRIANGLE')) pressed |= (1 << 12);
-    if (t.has('L1')) pressed |= (1 << 10);
-    if (t.has('R1')) pressed |= (1 << 11);
-    if (t.has('L2')) pressed |= (1 << 8);
-    if (t.has('R2')) pressed |= (1 << 9);
-    if (t.has('SELECT')) pressed |= (1 << 0);
-    if (t.has('START')) pressed |= (1 << 3);
-
     const k = this.keysDown;
-    if (k.has('ArrowUp') || k.has('KeyW') || k.has('arrowup') || k.has('w')) pressed |= (1 << 4);
-    if (k.has('ArrowRight') || k.has('KeyD') || k.has('arrowright') || k.has('d')) pressed |= (1 << 5);
-    if (k.has('ArrowDown') || k.has('KeyS') || k.has('arrowdown') || k.has('s')) pressed |= (1 << 6);
-    if (k.has('ArrowLeft') || k.has('KeyA') || k.has('arrowleft') || k.has('a')) pressed |= (1 << 7);
-    if (k.has('KeyZ') || k.has('KeyX') || k.has('Space') || k.has('z') || k.has('x') || k.has(' ')) pressed |= (1 << 14);
-    if (k.has('KeyC') || k.has('c')) pressed |= (1 << 13);
-    if (k.has('KeyV') || k.has('v')) pressed |= (1 << 15);
-    if (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('shift')) pressed |= (1 << 0);
-    if (k.has('Enter') || k.has('Escape') || k.has('KeyP') || k.has('enter') || k.has('escape') || k.has('p')) pressed |= (1 << 3);
+    const has = (...codes) => codes.some((code) => k.has(code));
+    const press = (name, bit) => {
+      if (t.has(name) || has(...(KEYS_BY_BUTTON[name] || []))) pressed |= (1 << bit);
+    };
+
+    press('UP', 4); press('RIGHT', 5); press('DOWN', 6); press('LEFT', 7);
+    press('CROSS', 14); press('CIRCLE', 13); press('SQUARE', 15); press('TRIANGLE', 12);
+    press('L1', 10); press('R1', 11); press('L2', 8); press('R2', 9);
+    press('SELECT', 0); press('START', 3); press('L3', 1); press('R3', 2);
 
     if (typeof navigator !== 'undefined' && navigator.getGamepads) {
       const pads = navigator.getGamepads();
-      const gp = pads && (pads[0] || pads[1] || pads[2] || pads[3]);
-      if (gp) {
-        if (gp.axes[1] < -0.5 || gp.buttons[12]?.pressed) pressed |= (1 << 4);
-        if (gp.axes[0] > 0.5 || gp.buttons[15]?.pressed) pressed |= (1 << 5);
-        if (gp.axes[1] > 0.5 || gp.buttons[13]?.pressed) pressed |= (1 << 6);
-        if (gp.axes[0] < -0.5 || gp.buttons[14]?.pressed) pressed |= (1 << 7);
-        if (gp.buttons[0]?.pressed) pressed |= (1 << 14);
-        if (gp.buttons[1]?.pressed) pressed |= (1 << 13);
-        if (gp.buttons[2]?.pressed) pressed |= (1 << 15);
-        if (gp.buttons[3]?.pressed) pressed |= (1 << 12);
-        if (gp.buttons[4]?.pressed) pressed |= (1 << 10);
-        if (gp.buttons[5]?.pressed) pressed |= (1 << 11);
-        if (gp.buttons[6]?.pressed) pressed |= (1 << 8);
-        if (gp.buttons[7]?.pressed) pressed |= (1 << 9);
-        if (gp.buttons[8]?.pressed) pressed |= (1 << 0);
-        if (gp.buttons[9]?.pressed) pressed |= (1 << 3);
+      for (const gp of pads || []) {
+        if (!gp || !gp.connected) continue;
+        const axes = gp.axes || [], buttons = gp.buttons || [];
+        const down = (i) => !!buttons[i]?.pressed || (buttons[i]?.value || 0) > 0.5;
+        if (axes[1] < -0.5 || down(12)) pressed |= (1 << 4);
+        if (axes[0] > 0.5 || down(15)) pressed |= (1 << 5);
+        if (axes[1] > 0.5 || down(13)) pressed |= (1 << 6);
+        if (axes[0] < -0.5 || down(14)) pressed |= (1 << 7);
+        if (down(0)) pressed |= (1 << 14);
+        if (down(1)) pressed |= (1 << 13);
+        if (down(2)) pressed |= (1 << 15);
+        if (down(3)) pressed |= (1 << 12);
+        if (down(4)) pressed |= (1 << 10);
+        if (down(5)) pressed |= (1 << 11);
+        if (down(6)) pressed |= (1 << 8);
+        if (down(7)) pressed |= (1 << 9);
+        if (down(8)) pressed |= (1 << 0);
+        if (down(9)) pressed |= (1 << 3);
+        if (down(10)) pressed |= (1 << 1);
+        if (down(11)) pressed |= (1 << 2);
       }
     }
     return (~pressed) & 0xFFFF;
   }
-
   reset() {
     this.keysDown.clear();
     this.touchButtons.clear();

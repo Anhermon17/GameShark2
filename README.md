@@ -1,13 +1,47 @@
-# GameShark2 — emulador de PS2 en JavaScript
+# GameShark2 — emulador experimental de PlayStation 2 en JavaScript
 
-Subir todos los archivos a la misma carpeta del repositorio (no hace falta compilar).
+Proyecto de emulación en navegador, sin compilación ni dependencias externas. Todos los archivos del runtime deben permanecer en la misma carpeta.
 
-- `index.html` — página principal (carga los scripts en este orden: r5900, ps2_mmi, vu_v12, kernel_v12, gs, hardware, iop_hle)
-- `r5900.js` — CPU (EE) · `ps2_mmi.js` — MMI de 128 bits, MULT1/DIV1, trampas, DI/EI, LQC2/SQC2
-- `vu_v12.js` — VU0/VU1 · `gs.js` — Graphics Synthesizer · `hardware.js` — memoria y registros
-- `kernel_v12.js` — kernel simulado (hilos, semáforos, syscalls) · `iop_hle.js` — IOP simulado (SIF RPC)
-- `tests.html` — pruebas de CPU (deben dar 18 de 18)
-- `test_hilos.elf` / `test_vsync.elf` — ELF de prueba (hilos+semáforos / interrupción VBLANK): triángulo verde = todo bien, rojo = algo falla · `gen_elf.py` y `gen_vsync.py` — sus generadores
-- VSync: el kernel genera uno cada `kernel.stepsPerVSync` instrucciones (200000 por defecto; súbelo para programas más pesados)
-- `input.js` — mando unificado: teclado (flechas = cruceta, Z/X/A/S = ✕ ○ □ △, Q/E = L1/R1, 1/2 = L2/R2, Enter = Start, Shift = Select), botones en pantalla (se muestran en pantallas táctiles y se ocultan al pulsar una tecla o conectar un mando; botón «Mando en pantalla» para alternarlos) y mandos USB-C/Bluetooth (Gamepad API; pulsa un botón del mando para que el navegador lo detecte)
-- Buzón del mando en RAM (0x400 cuadro, 0x404 botones con los bits de libpad, 0x408 ejes) · `juego_demo.elf` / `gen_juego.py` — minijuego de prueba (cuadrado que se mueve con la cruceta)
+## Ejecución
+
+Abre `index.html` desde un servidor local o publícalo en GitHub Pages. Para probar el núcleo desde Node.js:
+
+```bash
+node tests_node.js
+```
+
+La página `tests.html` conserva las 18 pruebas rápidas de CPU/MMI/entrada para navegador. Los parámetros `v=163` de los scripts fuerzan la recarga de esta revisión en GitHub Pages.
+
+## Componentes
+
+- `r5900.js` — CPU Emotion Engine R5900, memoria, cargador ELF/BIOS, instrucciones escalares y FPU.
+- `ps2_mmi.js` — MMI de 128 bits, MULT1/DIV1, SA/QFSRV, trampas, DI/EI y LQC2/SQC2.
+- `vu_v12.js` — ejecución básica VU0/VU1, microprogramas y acceso a memoria VU.
+- `kernel_v12.js` — HLE del kernel, hilos, semáforos, interrupciones, VSync, VIF y DMAC.
+- `gs.js` — Graphics Synthesizer simplificado: GIF, VRAM, texturas, rasterización y presentación.
+- `hardware.js` / `input.js` — PAD por teclado, botones táctiles y mandos USB/Bluetooth.
+- `iop_hle.js` — IOP simulado, SIF RPC y servicios CD/DVD.
+- `cdvd.js` — lectura ISO9660 de imágenes ISO cocidas de 2048 bytes y BIN crudos de 2352 bytes (Mode 1 / Mode 2 Form 1).
+- `index.html` — interfaz de ejecución, diagnóstico y pruebas de subsistemas.
+- `tests_node.js` — pruebas de regresión que no requieren navegador ni paquetes externos.
+
+## Mejoras integradas en esta revisión
+
+- Corrección de lectura de sectores crudos de 2352 bytes: el desplazamiento de datos se aplica dentro de cada sector, no al principio de la imagen.
+- Lecturas CDVD de hasta 8192 sectores por petición, evitando truncar transferencias SIF mayores a 2048 sectores.
+- Validación completa de cabeceras y segmentos ELF antes de modificar RAM; rechaza tablas truncadas, tamaños incompatibles y segmentos fuera de memoria.
+- Implementación de LL/SC y LLD/SCD con seguimiento e invalidación básica de reservas al escribir en la región reservada.
+- Correcciones COP1: SQRT.S conserva NaN para entradas negativas y ROUND/TRUNC/CEIL/FLOOR escriben valores enteros correctamente, con desempate al par para ROUND.
+- Reparación del comando VIF1 MPG: la región de microprogramas VU1 ahora tiene una vista de memoria válida y recibe los datos DMAC.
+- Validación de direcciones, cantidades y rangos de memoria en transferencias DMAC normales y encadenadas; los paquetes inválidos se cancelan de forma controlada.
+- Alpha por vértice en el GS para sombreado plano/Gouraud y reinicio más completo de registros GS.
+- El PAD de hardware ahora comparte el mismo mapeo de teclas que la capa de entrada y combina mandos conectados.
+
+## Estado y limitaciones
+
+Este proyecto sigue siendo un emulador HLE en desarrollo, no una implementación completa ni todavía compatible con la mayoría de juegos comerciales. Siguen pendientes bloques importantes del hardware real: precisión de excepciones y temporización del EE, cobertura de instrucciones R5900/MMI/VU, DMA y cadenas DMAC completas, sincronización real de VIF/GIF, direccionamiento swizzled y formatos completos de VRAM GS, rasterización/blending conforme a especificación, CDVD/UDF y servicios IOP/kernel más amplios. Los ELF de prueba sirven para validar subsistemas concretos, no para demostrar compatibilidad general.
+
+## Pruebas incluidas
+
+- `tests.html`: 18/18 pruebas existentes de MMI, carga VU0, traps e input.
+- `tests_node.js`: pruebas adicionales de ELF, LL/SC, LLD/SCD, COP1, alpha GS, ISO/BIN Mode 1 y Mode 2, y lecturas CDVD de gran tamaño.

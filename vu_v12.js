@@ -3,7 +3,7 @@ const VU = {
   vf: null, vi: null, acc: [0,0,0,0], q: 0, p: 0, i: 0, r: 0,
   status: 0, mac: 0, clip: 0, rflag: 0,
   pc: 0, running: false, isVU1: false,
-  mem: null, memSize: 0, log: null,
+  mem: null, memSize: 0, microDv: null, memDv: null, log: null,
   onXGKick: null,
 
   init(isVU1, log) {
@@ -12,12 +12,14 @@ const VU = {
     this.vi = new Uint32Array(16);
     this.vf[3] = 1;
     this.micro = new Uint8Array(isVU1 ? 0x4000 : 0x1000);
+    this.microDv = new DataView(this.micro.buffer);
     this.acc = [0, 0, 0, 0];
     this.q = 0; this.p = 0; this.i = 0; this.r = 0;
     this.status = 0; this.mac = 0; this.clip = 0; this.rflag = 0;
     this.pc = 0; this.running = false;
     this.memSize = isVU1 ? 0x4000 : 0x1000;
     this.mem = new Uint8Array(this.memSize);
+    this.memDv = new DataView(this.mem.buffer);
     this.log = log || (() => {});
   },
 
@@ -30,14 +32,14 @@ const VU = {
 
   memRead(addr, size) {
     addr &= (this.memSize - 1);
-    const dv = new DataView(this.mem.buffer);
+    const dv = this.memDv;
     if (size === 4) return dv.getUint32(addr, true);
     if (size === 2) return dv.getUint16(addr, true);
     return this.mem[addr];
   },
   memWrite(addr, v, size) {
     addr &= (this.memSize - 1);
-    const dv = new DataView(this.mem.buffer);
+    const dv = this.memDv;
     if (size === 4) dv.setUint32(addr, v >>> 0, true);
     else if (size === 2) dv.setUint16(addr, v & 0xFFFF, true);
     else this.mem[addr] = v & 0xFF;
@@ -78,8 +80,7 @@ const VU = {
 
   // Codificación real de PS2. Cada instrucción son 64 bits: lower (+0) y upper (+4).
   loadMicro(pairs, at = 0) {
-    const dv = new DataView(this.micro.buffer);
-    pairs.forEach(([lo, up], i) => { dv.setUint32((at + i) * 8, lo >>> 0, true); dv.setUint32((at + i) * 8 + 4, up >>> 0, true); });
+    pairs.forEach(([lo, up], i) => { this.microDv.setUint32((at + i) * 8, lo >>> 0, true); this.microDv.setUint32((at + i) * 8 + 4, up >>> 0, true); });
   },
   quad(q) { return (q * 16) & (this.memSize - 1); },
   setVI(r, v) { if (r) this.vi[r] = v & 0xFFFF; },
@@ -160,7 +161,7 @@ const VU = {
 
   // startPC en instrucciones de 64 bits. Con delay slot en saltos y parada por E-bit.
   run(startPC, maxSteps) {
-    const dv = new DataView(this.micro.buffer), total = this.micro.length / 8;
+    const dv = this.microDv, total = this.micro.length / 8;
     this.pc = (startPC || 0) % total; this.branch = null;
     let steps = 0, ending = false;
     while (steps < (maxSteps || 1024)) {

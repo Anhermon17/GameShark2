@@ -1,6 +1,6 @@
 // cdvd.js — Lector ISO9660/UDF + precarga segura por pedazos para PS2
 const CDVD = {
-  file: null, size: 0, sectorSize: 2048, sectorOffset: 0,
+  file: null, size: 0, sectorSize: 2048, dataOffset: 0,
   files: new Map(), cache: new Map(), bootPath: '', loaded: false, log: null,
 
   normalize(p) {
@@ -18,13 +18,16 @@ const CDVD = {
   },
 
   async readSector(lba) {
-    const key = lba >>> 0;
+    const key = Number(lba);
+    if (!Number.isInteger(key) || key < 0) return null;
     if (this.cache.has(key)) return this.cache.get(key);
-    const off = this.sectorOffset + key * this.sectorSize;
-    if (off + this.sectorSize > this.size) return null;
-    const raw = await this.readSlice(off, this.sectorSize);
-    const data = this.sectorSize === 2048 ? raw : raw.slice(24, 2072);
-    if (this.cache.size > 512) {
+    const off = key * this.sectorSize + this.dataOffset;
+    if (off + 2048 > this.size) return null;
+    // En BIN/CUE de 2352 bytes, dataOffset es el desplazamiento dentro de CADA
+    // sector (16 para Mode 1, 24 para Mode 2 Form 1), no un prefijo del archivo.
+    const data = await this.readSlice(off, 2048);
+    if (data.byteLength !== 2048) return null;
+    if (this.cache.size >= 512) {
       const first = this.cache.keys().next().value;
       this.cache.delete(first);
     }
@@ -33,30 +36,36 @@ const CDVD = {
   },
 
   async readSectorsSafe(lba, count) {
-    const n = Math.max(1, Math.min(Number(count) || 1, 2048));
-    const maxLen = n * 2048;
-    const out = new Uint8Array(maxLen);
+    const first = Number(lba), n = Number(count);
+    if (!Number.isInteger(first) || first < 0 || !Number.isInteger(n) || n < 1 || n > 8192) return null;
+    const out = new Uint8Array(n * 2048);
     let written = 0;
     for (let i = 0; i < n; i++) {
-      const sec = await this.readSector((lba >>> 0) + i);
+      const sec = await this.readSector(first + i);
       if (!sec) break;
-      const copyLen = Math.min(sec.length, 2048, maxLen - written);
-      out.set(sec.subarray(0, copyLen), written);
-      written += copyLen;
+      out.set(sec, written);
+      written += 2048;
     }
     if (!written) return null;
-    return written === maxLen ? out : out.slice(0, written);
+    return written === out.length ? out : out.slice(0, written);
   },
 
   async detectFormat() {
-    for (const [secSize, off] of [[2048, 0], [2352, 24], [2352, 16]]) {
-      const pvdOff = off + 16 * secSize;
+    // 2048: ISO cocida. 2352: BIN crudo (Mode 1 o Mode 2 Form 1).
+    const candidates = [
+      { sectorSize: 2048, dataOffset: 0 },
+      { sectorSize: 2352, dataOffset: 16 },
+      { sectorSize: 2352, dataOffset: 24 },
+    ];
+    for (const candidate of candidates) {
+      const pvdOff = 16 * candidate.sectorSize + candidate.dataOffset;
       if (pvdOff + 2048 > this.size) continue;
       const pvd = await this.readSlice(pvdOff, 2048);
+      if (pvd.byteLength !== 2048) continue;
       const id = String.fromCharCode(pvd[1], pvd[2], pvd[3], pvd[4], pvd[5]);
-      if (pvd[0] === 1 && id === 'CD001') {
-        this.sectorSize = secSize;
-        this.sectorOffset = off;
+      if (pvd[0] === 1 && id === 'CD001' && pvd[6] === 1) {
+        this.sectorSize = candidate.sectorSize;
+        this.dataOffset = candidate.dataOffset;
         return pvd;
       }
     }
@@ -80,16 +89,20 @@ const CDVD = {
         pos = (Math.floor(pos / 2048) + 1) * 2048;
         continue;
       }
-      if (pos + len > bytes.length) break;
+      if (pos + len > bytes.length || len < 34) break;
       const extLba = this.readU32LE(dv, pos + 2);
       const extSize = this.readU32LE(dv, pos + 10);
       const flags = bytes[pos + 25];
       const nameLen = bytes[pos + 32];
+      if (33 + nameLen > len) { pos += len; continue; }
       let name = '';
       for (let i = 0; i < nameLen; i++) name += String.fromCharCode(bytes[pos + 33 + i]);
       name = name.replace(/;.*$/, '');
       if (name && name !== '\0' && name !== '\x01') {
         const full = this.normalize(prefix ? prefix + '/' + name : name);
+        const maxLba = Math.ceil(this.size / this.sectorSize);
+        const extentSectors = Math.ceil(extSize / 2048);
+        if (!extLba || extLba + extentSectors > maxLba) { pos += len; continue; }
         if (flags & 2) {
           await this.walkDir(extLba, extSize, full, depth + 1);
         } else if (full) {
@@ -107,11 +120,12 @@ const CDVD = {
     this.files.clear();
     this.cache.clear();
     this.loaded = false;
+    this.sectorSize = 2048; this.dataOffset = 0;
     const pvd = await this.detectFormat();
     const dv = new DataView(pvd.buffer, pvd.byteOffset, pvd.byteLength);
     const rootLba = this.readU32LE(dv, 156 + 2);
     const rootSize = this.readU32LE(dv, 156 + 10);
-    this.log(`[CDVD] ISO: ${file.name} ${(file.size / 1048576).toFixed(1)} MB, sector=${this.sectorSize}`);
+    this.log(`[CDVD] ISO: ${file.name} ${(file.size / 1048576).toFixed(1)} MB, sector=${this.sectorSize}, datos=+${this.dataOffset}`);
     await this.walkDir(rootLba, rootSize);
     const names = [...this.files.keys()];
     this.log(`[CDVD] Archivos: ${names.slice(0, 30).join(', ')}${names.length > 30 ? ` (+${names.length - 30})` : ''}`);

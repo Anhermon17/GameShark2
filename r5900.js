@@ -23,6 +23,7 @@ class R5900 {
     this.fcr31 = 0; this.fpcond = false; this.facc = 0;
     this.hi = 0; this.lo = 0; this.hi1 = 0; this.lo1 = 0; this.sa = 0;
     this.lastPc = 0; this.lastIns = 0;
+    this.llAddr = null; this.llSize = 0;
     this.cop0 = new Uint32Array(32);
     this.cop0[12] = 0x70030C00;
     this.syscall = null;
@@ -34,6 +35,7 @@ class R5900 {
     this.fcr31 = 0; this.fpcond = false; this.facc = 0;
     this.hi = 0; this.lo = 0; this.hi1 = 0; this.lo1 = 0; this.sa = 0;
     this.lastPc = 0; this.lastIns = 0;
+    this.llAddr = null; this.llSize = 0;
     this.pc = entry >>> 0; this.npc = (entry + 4) >>> 0;
     this.halted = false; this.steps = 0;
     this.cop0.fill(0); this.cop0[12] = 0x70030C00;
@@ -82,13 +84,21 @@ class R5900 {
     if ((r.off & 3) === 0) return r.kind === 'ram' ? this.ram32[r.off >>> 2] : r.kind === 'bios' ? this.bios32[r.off >>> 2] : this.hw32[r.off >>> 2];
     return r.kind === 'ram' ? this.dv.getUint32(r.off, true) : r.kind === 'bios' ? this.biosDv.getUint32(r.off, true) : this.hwDv.getUint32(r.off, true);
   }
+  invalidateLL(r, size) {
+    if (this.llAddr !== null && r.kind === 'ram' &&
+        this.llAddr < r.off + size && this.llAddr + this.llSize > r.off) {
+      this.llAddr = null; this.llSize = 0;
+    }
+  }
   write8(addr, v) {
     const r = this.region(addr);
+    this.invalidateLL(r, 1);
     if (r.kind === 'ram') this.ram[r.off] = v & 0xFF;
     else if (r.kind === 'hw') this.hw[r.off] = v & 0xFF;
   }
   write16(addr, v) {
     const r = this.region(addr);
+    this.invalidateLL(r, 2);
     if (r.kind === 'ram') this.dv.setUint16(r.off, v & 0xFFFF, true);
     else if (r.kind === 'hw') this.hwDv.setUint16(r.off, v & 0xFFFF, true);
   }
@@ -96,9 +106,13 @@ class R5900 {
     const u = addr >>> 0;
     if (!(u >= 0x70000000 && u < 0x70004000)) {
       const a = u & 0x1FFFFFFF;
-      if (a < RAM_SIZE && (a & 3) === 0) { this.ram32[a >>> 2] = v >>> 0; return; }
+      if (a < RAM_SIZE && (a & 3) === 0) {
+        this.invalidateLL({ kind: 'ram', off: a }, 4);
+        this.ram32[a >>> 2] = v >>> 0; return;
+      }
     }
     const r = this.region(addr);
+    this.invalidateLL(r, 4);
     if (r.kind === 'ram') this.dv.setUint32(r.off, v >>> 0, true);
     else if (r.kind === 'hw') {
       if ((r.off & 3) === 0) this.hw32[r.off >>> 2] = v >>> 0;
@@ -173,12 +187,38 @@ class R5900 {
       case 0x2B: this.write32(a + simm, b); break;
       case 0x2E: this.swr(a + simm, b); break;
       case 0x2F: break;
-      case 0x30: this.set(rt, this.read32(a + simm) | 0); break;
+      case 0x30: {
+        const ea = (a + simm) >>> 0, r = this.region(ea);
+        this.set(rt, this.read32(ea) | 0);
+        this.llAddr = r.kind === 'ram' ? r.off & ~3 : null; this.llSize = this.llAddr === null ? 0 : 4;
+        break;
+      }
       case 0x31: this.fpi[rt] = this.read32(a + simm); break;
       case 0x33: break;
+      case 0x34: {
+        const ea = (a + simm) >>> 0, r = this.region(ea);
+        this.set64(rt, this.read64m(ea));
+        this.llAddr = r.kind === 'ram' ? r.off & ~7 : null; this.llSize = this.llAddr === null ? 0 : 8;
+        break;
+      }
       case 0x37: if (rt) { this.gpr[rt * 4] = this.read32(a + simm); this.gpr[rt * 4 + 1] = this.read32(a + simm + 4); } break;
-      case 0x38: this.write32(a + simm, b); break;
+      case 0x38: {
+        const ea = (a + simm) >>> 0, r = this.region(ea);
+        const success = r.kind === 'ram' && this.llAddr === (r.off & ~3) && this.llSize === 4;
+        this.llAddr = null; this.llSize = 0;
+        if (success) this.write32(ea, b);
+        this.set(rt, success ? 1 : 0);
+        break;
+      }
       case 0x39: this.write32(a + simm, this.fpi[rt]); break;
+      case 0x3C: {
+        const ea = (a + simm) >>> 0, r = this.region(ea), value = this.get64(rt);
+        const success = r.kind === 'ram' && this.llAddr === (r.off & ~7) && this.llSize === 8;
+        this.llAddr = null; this.llSize = 0;
+        if (success) this.write64m(ea, value);
+        this.set(rt, success ? 1 : 0);
+        break;
+      }
       case 0x3F: this.write32(a + simm, this.gpr[rt * 4]); this.write32(a + simm + 4, this.gpr[rt * 4 + 1]); break;
       default: this.unimplemented(ins, pc);
     }
@@ -322,20 +362,45 @@ class R5900 {
   }
   cop1Arith(ins, pc, rs, rt, rd, sh) {
     const fn = ins & 0x3F, a = this.fpr[rt], b = this.fpr[rd];
-    if (rs === 0x14) { if (fn === 0x20) this.fset(sh, this.fpi[rd]); return; }
+    const roundEven = (x) => {
+      if (!Number.isFinite(x)) return x;
+      const lo = Math.floor(x), frac = x - lo;
+      if (frac < 0.5) return lo;
+      if (frac > 0.5) return lo + 1;
+      return (lo % 2 === 0) ? lo : lo + 1;
+    };
+    const roundByFn = (x, f) => f === 0x08 || f === 0x0C ? roundEven(x)
+      : f === 0x09 || f === 0x0D ? Math.trunc(x)
+      : f === 0x0A || f === 0x0E ? Math.ceil(x) : Math.floor(x);
+    const toInt32 = (x) => Number.isFinite(x) && x >= -2147483648 && x <= 2147483647
+      ? Math.trunc(x) | 0 : -2147483648;
+    const toInt64 = (x) => {
+      if (!Number.isFinite(x) || x < -9223372036854775808 || x >= 9223372036854775808) return -9223372036854775808n;
+      return BigInt(Math.trunc(x));
+    };
+
+    if (rs === 0x14) {
+      if (fn === 0x20) { this.fset(sh, this.fpi[rd]); return; } // CVT.S.W
+      if (fn === 0x24) { this.fpi[sh] = toInt32(b); return; } // CVT.W.S
+    }
+    if (fn >= 0x08 && fn <= 0x0F) {
+      const rounded = roundByFn(b, fn);
+      if (fn <= 0x0B) {
+        const value = BigInt.asUintN(64, toInt64(rounded));
+        this.fpi[sh] = Number(value & 0xFFFFFFFFn) | 0;
+        this.fpi[(sh + 1) & 31] = Number((value >> 32n) & 0xFFFFFFFFn) | 0;
+      } else this.fpi[sh] = toInt32(rounded);
+      return;
+    }
     switch (fn) {
       case 0x00: this.fset(sh, a + b); break;
       case 0x01: this.fset(sh, b - a); break;
       case 0x02: this.fset(sh, a * b); break;
       case 0x03: this.fset(sh, a !== 0 ? b / a : 0); break;
-      case 0x04: this.fset(sh, Math.sqrt(Math.abs(a))); break;
+      case 0x04: this.fset(sh, Math.sqrt(b)); break;
       case 0x05: this.fset(sh, Math.abs(b)); break;
       case 0x06: this.fset(sh, b); break;
       case 0x07: this.fset(sh, -b); break;
-      case 0x08: case 0x0C: this.fset(sh, Math.round(b)); break;
-      case 0x09: case 0x0D: this.fset(sh, Math.trunc(b)); break;
-      case 0x0A: case 0x0E: this.fset(sh, Math.ceil(b)); break;
-      case 0x0B: case 0x0F: this.fset(sh, Math.floor(b)); break;
       case 0x20: case 0x21: case 0x22: this.fset(sh, b); break;
       case 0x16: this.fset(sh, a !== 0 ? b / Math.sqrt(Math.abs(a)) : 0); break;
       case 0x18: this.facc = Math.fround(b + a); break;
@@ -347,7 +412,6 @@ class R5900 {
       case 0x1F: this.facc = Math.fround(this.facc - Math.fround(b * a)); break;
       case 0x28: this.fset(sh, Math.max(b, a)); break;
       case 0x29: this.fset(sh, Math.min(b, a)); break;
-      case 0x24: this.fpi[sh] = Math.max(-0x80000000, Math.min(0x7FFFFFFF, Math.trunc(b))); break;
       case 0x30: this.fpcond = false; break;
       case 0x32: this.fpcond = b === a; break;
       case 0x34: this.fpcond = b < a; break;
@@ -404,29 +468,65 @@ class R5900 {
   }
 }
 
-function loadELF(cpu, buf) {
-  const dv = new DataView(buf);
-  if (buf.byteLength < 52 || dv.getUint32(0, false) !== 0x7F454C46) throw new Error('No es un archivo ELF');
+function elfBytes(buf) {
+  if (buf instanceof ArrayBuffer) return new Uint8Array(buf);
+  if (ArrayBuffer.isView(buf)) return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  throw new Error('El archivo ELF debe ser un ArrayBuffer o una vista binaria');
+}
+
+function inspectELF(buf) {
+  const bytes = elfBytes(buf);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.byteLength < 52 || dv.getUint32(0, false) !== 0x7F454C46) throw new Error('No es un archivo ELF válido');
   if (dv.getUint8(4) !== 1 || dv.getUint8(5) !== 1) throw new Error('Se esperaba un ELF de 32 bits little-endian');
-  if (dv.getUint16(18, true) !== 8) throw new Error('El ELF no es de MIPS');
+  if (dv.getUint8(6) !== 1 || dv.getUint32(20, true) !== 1) throw new Error('Versión ELF no compatible');
+  const type = dv.getUint16(16, true), machine = dv.getUint16(18, true);
+  if (type !== 2 && type !== 3) throw new Error('El ELF no es ejecutable o compartido');
+  if (machine !== 8) throw new Error('El ELF no es de MIPS');
   const entry = dv.getUint32(24, true), phoff = dv.getUint32(28, true);
-  const phentsize = dv.getUint16(42, true), phnum = dv.getUint16(44, true);
-  cpu.ram.fill(0);
+  const ehsize = dv.getUint16(40, true), phentsize = dv.getUint16(42, true), phnum = dv.getUint16(44, true);
+  if (ehsize < 52 || ehsize > bytes.byteLength) throw new Error('Cabecera ELF truncada o inválida');
+  if (!phnum || phentsize < 32) throw new Error('Tabla de segmentos ELF ausente o inválida');
+  const tableEnd = phoff + phentsize * phnum;
+  if (!Number.isSafeInteger(tableEnd) || phoff < ehsize || tableEnd > bytes.byteLength) throw new Error('Tabla de segmentos fuera del archivo ELF');
+
+  const segments = [];
   for (let k = 0; k < phnum; k++) {
     const o = phoff + k * phentsize;
     if (dv.getUint32(o, true) !== 1) continue;
     const off = dv.getUint32(o + 4, true), vaddr = dv.getUint32(o + 8, true);
     const filesz = dv.getUint32(o + 16, true), memsz = dv.getUint32(o + 20, true);
+    const flags = dv.getUint32(o + 24, true), align = dv.getUint32(o + 28, true);
     const dst = vaddr & 0x1FFFFFFF;
-    if (dst + memsz > RAM_SIZE) throw new Error('Segmento fuera de la RAM: 0x' + hex(vaddr));
-    cpu.ram.set(new Uint8Array(buf, off, filesz), dst);
-    if (memsz > filesz) cpu.ram.fill(0, dst + filesz, dst + memsz);
+    if (filesz > memsz) throw new Error('Segmento ELF inválido: filesz supera memsz en 0x' + hex(vaddr));
+    if (off + filesz > bytes.byteLength) throw new Error('Datos del segmento fuera del archivo ELF en 0x' + hex(vaddr));
+    if (dst + memsz > RAM_SIZE || !Number.isSafeInteger(dst + memsz)) throw new Error('Segmento fuera de la RAM: 0x' + hex(vaddr));
+    if (memsz) segments.push({ off, vaddr, dst, filesz, memsz, flags, align });
   }
-  cpu.reset(entry);
-  return entry;
+  if (!segments.length) throw new Error('El ELF no contiene segmentos PT_LOAD');
+  const entryPhys = entry & 0x1FFFFFFF;
+  if (entryPhys >= RAM_SIZE) throw new Error('Punto de entrada ELF fuera de la RAM: 0x' + hex(entry));
+  if (!segments.some((seg) => entryPhys >= seg.dst && entryPhys < seg.dst + seg.memsz))
+    throw new Error('El punto de entrada ELF no pertenece a ningún segmento cargable: 0x' + hex(entry));
+  return { type, machine, entry, phoff, phentsize, phnum, segments, byteLength: bytes.byteLength };
+}
+
+function loadELF(cpu, buf) {
+  const bytes = elfBytes(buf);
+  const info = inspectELF(bytes);
+  // Validamos todos los segmentos antes de modificar RAM para que una carga fallida
+  // nunca deje el sistema en un estado parcialmente sobrescrito.
+  cpu.ram.fill(0);
+  for (const seg of info.segments) {
+    if (seg.filesz) cpu.ram.set(bytes.subarray(seg.off, seg.off + seg.filesz), seg.dst);
+    if (seg.memsz > seg.filesz) cpu.ram.fill(0, seg.dst + seg.filesz, seg.dst + seg.memsz);
+  }
+  cpu.reset(info.entry);
+  return info.entry;
 }
 function loadBIOS(cpu, buf) {
-  if (buf.byteLength !== BIOS_SIZE) throw new Error('La BIOS debe ser de 4 MB exactos (' + buf.byteLength + ')');
-  cpu.bios.set(new Uint8Array(buf));
+  const bytes = elfBytes(buf);
+  if (bytes.byteLength !== BIOS_SIZE) throw new Error('La BIOS debe ser de 4 MB exactos (' + bytes.byteLength + ')');
+  cpu.bios.set(bytes);
   return true;
 }

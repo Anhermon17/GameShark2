@@ -1,4 +1,4 @@
-// Kernel HLE v12.7 — CreateSema corregido + pila de interrupciones + DMAC + VSync
+// Kernel HLE v12.8 — VIF1 MPG, validación DMAC y pruebas de integración
 const SYSCALL_NAMES = {
   0x01:'ResetEE',0x02:'SetGsCrt',0x04:'Exit',0x06:'LoadExecPS2',0x07:'ExecPS2',
   0x10:'AddIntcHandler',0x11:'RemoveIntcHandler',0x12:'AddDmacHandler',0x13:'RemoveDmacHandler',
@@ -34,7 +34,7 @@ const CHCR = { DIR_FROMMEM:1, MOD_NORMAL:0, MOD_CHAIN:1, MOD_ILEAVE:2, STR:1<<8 
 const TH = { RUN:0, READY:1, WAIT:2, SLEEP:3, SUSP:4, ZOMBIE:5 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v12.7 — SifGetReg 0x60000]');
+  log('[kernel_v12.8 — SifGetReg 0x60000]');
   const k = {
     sp:0,heapEnd:0,imr:0n,nextId:1,semas:new Map(),threads:new Map(),
     mainThreadId:1,currentThread:1,intr:0,intrMask:0,dmacMask:0,ioPending:null,
@@ -184,23 +184,33 @@ function createKernel(cpu, log) {
     const c = k.dmacCh[ch];
     if (!c.active) return true;
     const mode = (c.chcr >>> 2) & 3, isChain = (mode === 1);
+    const fail = (message) => {
+      log('  DMAC ch' + ch + ': transferencia cancelada (' + message + ')');
+      c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
+      return true;
+    };
     if (!isChain) {
-      const qwc = c.qwc;
+      const qwc = c.qwc >>> 0;
       if (qwc === 0) { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); return true; }
       const madr = (c.madr & 0x1FFFFFF0) >>> 0;
+      const bytes = qwc * 16;
+      if (qwc > 0xFFFF || madr + bytes > RAM_SIZE) return fail('MADR/QWC fuera de RAM');
       for (let i = 0; i < qwc; i++) {
         const base = madr + i * 16;
         dmacSendToPeripheral(ch,
           cpu.dv.getUint32(base, true), cpu.dv.getUint32(base + 4, true),
           cpu.dv.getUint32(base + 8, true), cpu.dv.getUint32(base + 12, true));
       }
-      c.madr = (c.madr + qwc * 16) >>> 0; c.qwc = 0; c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
+      c.madr = (c.madr + bytes) >>> 0; c.qwc = 0; c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch);
       log('  DMAC ch' + ch + ': normal completada, QWC=' + qwc);
       return true;
     }
-    const tag = (c.tadr & 0x1FFFFFF0) >>> 0, lo = cpu.dv.getUint32(tag, true), addr = cpu.dv.getUint32(tag + 4, true) & 0x1FFFFFF0;
+    const tag = (c.tadr & 0x1FFFFFF0) >>> 0;
+    if (tag + 16 > RAM_SIZE) return fail('TADR fuera de RAM');
+    const lo = cpu.dv.getUint32(tag, true), addr = cpu.dv.getUint32(tag + 4, true) & 0x1FFFFFF0;
     const qwc = lo & 0xFFFF, id = (lo >>> 28) & 7, next = tag + 16;
     const data = (id === 0 || id === 3 || id === 4) ? addr : next;
+    if (data + qwc * 16 > RAM_SIZE) return fail('área de datos de cadena fuera de RAM');
     if (ch === 1 && (c.chcr & 0x40)) {
       vif1ReceiveWord(cpu.dv.getUint32(tag + 8, true));
       vif1ReceiveWord(cpu.dv.getUint32(tag + 12, true));
@@ -553,7 +563,7 @@ function createKernel(cpu, log) {
   }
 
   return {
-    handler, HW, DMAC, schedule, callGuest, report, version: 'v12.7',
+    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.8',
     reset() {
       Object.assign(k, {
         sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
