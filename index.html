@@ -85,10 +85,23 @@ const log = (t) => {
 // Watch the EE global word polled by Spider-Man's hot loop (0x004BEF30).
 // This is diagnostic only; it does not modify guest memory or execution.
 let watchedGlobalWrites = 0;
-cpu.memoryWatch = (addr, value) => {
-  if (addr >= 0x0059B8C0 && addr < 0x0059B900 && watchedGlobalWrites < 32) {
+let watchedNarrowWrites = 0;
+let watchedGlobalReads = 0;
+const watchGlobalWrite = (width, addr, value) => {
+  if (addr >= 0x0059B8C0 && addr < 0x0059B900 && watchedGlobalWrites < 64) {
     watchedGlobalWrites++;
-    log('[memwatch] write32 addr=0x' + hex(addr) + ' value=0x' + hex(value) + ' count=' + watchedGlobalWrites);
+    log('[memwatch] write' + width + ' addr=0x' + hex(addr) + ' value=0x' + hex(value) + ' count=' + watchedGlobalWrites);
+  }
+};
+cpu.memoryWatch = (addr, value) => watchGlobalWrite(32, addr, value);
+cpu.memoryWatch8 = (addr, value) => watchGlobalWrite(8, addr, value);
+cpu.memoryWatch16 = (addr, value) => watchGlobalWrite(16, addr, value);
+// The watched word is read repeatedly by the game's hot loop. Log only a few
+// reads so the diagnostic cannot flood the UI or materially slow emulation.
+cpu.memoryReadWatch32 = (addr) => {
+  if (addr === 0x0059B8C0 && watchedGlobalReads < 12) {
+    watchedGlobalReads++;
+    log('[memwatch] read32 addr=0x' + hex(addr) + ' value=0x' + hex(cpu.read32Raw ? cpu.read32Raw(addr) : cpu.ram32[(addr & 0x1FFFFFFF) >>> 2]) + ' count=' + watchedGlobalReads);
   }
 };
 const kernel = createKernel(cpu, log);

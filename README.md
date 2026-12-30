@@ -80,3 +80,11 @@ Cuando el PC repetido coincide con el delay-slot de una instrucción JAL, la con
 - Registra el valor de `0x0059B8C0`, los primeros 16 slots y el contexto del caller.
 - Añade un observador opcional de escrituras RAM en `0x0059B8C0–0x0059B8FC`; no altera memoria invitada.
 - La instrumentación permite comprobar si el slot de sincronización permanece a cero y si algún componente intenta actualizarlo.
+
+
+## v12.13 — seguimiento completo de la palabra global
+
+- Añade observadores opcionales para escrituras EE de 8, 16 y 32 bits.
+- Añade observador acotado de lecturas de 32 bits en `0x0059B8C0`, con un máximo de 12 mensajes.
+- La telemetría de Spider-Man cubre ahora escrituras estrechas y lecturas del registro consultado por el hotloop, sin modificar la memoria invitada.
+- Se incrementa el cache-busting de scripts a `v=168`.

@@ -30,6 +30,9 @@ class R5900 {
     this.hwLog = new Set();
     // Optional diagnostic callback: (physicalAddress, value) for watched RAM writes.
     this.memoryWatch = null;
+    this.memoryWatch8 = null;
+    this.memoryWatch16 = null;
+    this.memoryReadWatch32 = null;
     this.reset(0);
   }
   reset(entry) {
@@ -78,6 +81,7 @@ class R5900 {
   }
   read32(addr) {
     const v = addr >>> 0;
+    if (this.memoryReadWatch32) this.memoryReadWatch32(v);
     if (!(v >= 0x70000000 && v < 0x70004000)) {
       const a = v & 0x1FFFFFFF;
       if (a < RAM_SIZE && (a & 3) === 0) return this.ram32[a >>> 2];
@@ -93,12 +97,16 @@ class R5900 {
     }
   }
   write8(addr, v) {
+    const u = addr >>> 0;
+    if (this.memoryWatch8) this.memoryWatch8(u, v & 0xFF);
     const r = this.region(addr);
     this.invalidateLL(r, 1);
     if (r.kind === 'ram') this.ram[r.off] = v & 0xFF;
     else if (r.kind === 'hw') this.hw[r.off] = v & 0xFF;
   }
   write16(addr, v) {
+    const u = addr >>> 0;
+    if (this.memoryWatch16) this.memoryWatch16(u, v & 0xFFFF);
     const r = this.region(addr);
     this.invalidateLL(r, 2);
     if (r.kind === 'ram') this.dv.setUint16(r.off, v & 0xFFFF, true);
