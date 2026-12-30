@@ -395,7 +395,7 @@ function createKernel(cpu,log){
     0x40:()=>{
       const p=arg(0),id=k.nextId++;
       const max=word(p+4),count=word(p+8); // ee_sema_t: count, max_count, init_count
-      log('  CreateSema id='+id+' p='+hx(p)+' init='+count+' max='+max);
+      if((k.nsema=(k.nsema|0)+1)<=40)log('  CreateSema id='+id+' p='+hx(p)+' init='+count+' max='+max);
       k.semas.set(id,{count,max});ret(id);
     },
     0x41:()=>{k.semas.delete(arg(0));ret(arg(0));},
@@ -536,7 +536,7 @@ function createKernel(cpu,log){
       k.dmacCh.forEach(c=>{c.chcr=0;c.madr=0;c.qwc=0;c.tadr=0;c.asr0=0;c.asr1=0;
         c.active=false;c.chainStack=[];});
       SCHED.ready.length=0;SCHED.sleeping.clear();SCHED.waiting.clear();SCHED.current=null;
-      vifReset();k.nsys=0;
+      vifReset();k.nsys=0;k.nsema=0;
       if(typeof VU1!=='undefined'&&VU1.mem)VU1.reset();
     },
     state(){return k;},
