@@ -12,6 +12,7 @@ function attachIOP(cpu, kernel, log) {
   };
   const sids = new Map(), seen = new Set();
   const fds = new Map();
+  const pending = [];
   let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0;
 
   const rd = (a) => cpu.read32(a >>> 0) >>> 0;
@@ -120,6 +121,12 @@ function attachIOP(cpu, kernel, log) {
 
   function finish(c, pkt, client) {
     wr(pkt, 0); // psend = 0: paquete completado
+    // SifRpcClientData: end_function en +28, end_param en +32
+    const end = client ? rd(client + 28) : 0;
+    if (end >= 0x80000 && end < 0x02000000 && !(end & 3)) {
+      pending.push({ fn: end, arg: rd(client + 32) });
+      once('end' + end, 'aviso de fin de RPC en 0x' + hex(end));
+    }
     const sema = client ? rd(client + 8) : 0;
     if ((sema | 0) > 0) {
       const v1 = c.get(3), a0 = c.get(4);
@@ -214,5 +221,7 @@ function attachIOP(cpu, kernel, log) {
       if (!/Syscall sin implementar/.test(e.message)) throw e;
       once('s' + n, 'syscall 0x' + n.toString(16) + ' ignorada (devuelve 0)'); c.set(2, 0);
     }
+    // Los avisos se ejecutan cuando el syscall ya terminó
+    while (pending.length) { const p = pending.shift(); kernel.callGuest(p.fn, p.arg, c.get(28)); }
   };
 }

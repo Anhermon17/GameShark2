@@ -506,8 +506,23 @@ function createKernel(cpu,log){
       log('[syscall 0x'+n.toString(16)+' '+name+'] → v0 = '+hx(c.get(2)));
   }
 
+  // Ejecuta una función del juego (aviso de fin de RPC) como si fuera una interrupción
+  function callGuest(fn,arg,gp){
+    const h={fn:fn>>>0,cause:arg|0,arg:0,gp};
+    if(k.inIntr){intQueue.push(h);return;}
+    k.inIntr=true;intSaved=snapshot();intQueue=[h];nextHandler();
+  }
+  function report(){
+    const N=['ejecutando','listo','esperando','dormido','suspendido','terminado'];
+    for(const t of k.threads.values()){
+      const w=SCHED.waiting.get(t.id),c=t.ctx;
+      log('[hilo '+t.id+'] '+N[t.status]+' prio='+t.prio+(w?' sema='+w.semaId:'')+
+        (t.joinTarget?' join='+t.joinTarget:'')+(c?' pc='+hx(c.pc)+' ra='+hx(c.gpr[31*4]):''));
+    }
+  }
+
   return{
-    handler,HW,DMAC,schedule,version:'v12.6',
+    handler,HW,DMAC,schedule,callGuest,report,version:'v12.6',
     reset(){
       Object.assign(k,{sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
         intr:0,intrMask:0,dmacMask:0,ioPending:null,dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
@@ -540,7 +555,7 @@ function createKernel(cpu,log){
           vsyncTick();
           if(k.inIntr)continue;
           if(SCHED.ready.length)schedule();
-          else if(++k.idleTicks>3000){log('Interbloqueo: todos los hilos están bloqueados');cpu.halted=true;}
+          else if(++k.idleTicks>3000){report();log('Interbloqueo: todos los hilos están bloqueados');cpu.halted=true;}
           continue;
         }
         cpu.step();sinceSwitch++;
