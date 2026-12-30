@@ -113,6 +113,8 @@ function attachIOP(cpu, kernel, log) {
       return 0;
     }
     const disc = typeof CDVD !== 'undefined' && CDVD.loaded;
+    // sceCdGetDiskType: 0x14 = DVD de PS2, 0x12 = CD de PS2 (imagen .bin), 0 = sin disco
+    if (sid === 0x80000593 && fn === 3) return !disc ? 0 : CDVD.sectorSize === 2352 ? 0x12 : 0x14;
     if (sid === 0x8000059A) return 2; // sceCdDiskReady: SCECdComplete
     if (sid === 0x80000597 && send) { // sceCdSearchFile
       // el tamaño del paquete varía según la versión de la biblioteca
@@ -230,7 +232,7 @@ function attachIOP(cpu, kernel, log) {
     return false;
   }
 
-  log('[IOP] versión 16.1');
+  log('[IOP] versión 16.2');
 
   return (c) => {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
