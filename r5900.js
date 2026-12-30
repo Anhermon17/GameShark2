@@ -31,7 +31,7 @@ class R5900 {
   }
   reset(entry) {
     this.gpr.fill(0); this.fpr.fill(0);
-    this.fcr31 = 0; this.fpcond = false;
+    this.fcr31 = 0; this.fpcond = false; this.facc = 0;
     this.hi = 0; this.lo = 0; this.hi1 = 0; this.lo1 = 0; this.sa = 0;
     this.lastPc = 0; this.lastIns = 0;
     this.pc = entry >>> 0; this.npc = (entry + 4) >>> 0;
@@ -223,9 +223,9 @@ class R5900 {
         this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break; }
       case 0x19: { const p = BigInt(a >>> 0) * BigInt(b >>> 0);
         this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break; }
-      case 0x1A: if (b !== 0) { this.lo = (a / b) | 0; this.hi = (a % b) | 0; } break;
+      case 0x1A: if (b !== 0) { this.lo = (a / b) | 0; this.hi = (a % b) | 0; } else { this.lo = a < 0 ? 1 : -1; this.hi = a; } break;
       case 0x1B: if (b !== 0) { const x = a >>> 0, y = b >>> 0;
-        this.lo = Math.floor(x / y) | 0; this.hi = (x % y) | 0; } break;
+        this.lo = Math.floor(x / y) | 0; this.hi = (x % y) | 0; } else { this.lo = -1; this.hi = a; } break;
       case 0x20: case 0x21: this.set(rd, a + b); break;
       case 0x22: case 0x23: this.set(rd, a - b); break;
       case 0x24: case 0x25: case 0x26: case 0x27: {
@@ -266,12 +266,13 @@ class R5900 {
   }
   cop0Op(ins, pc, rs, rt, rd, sh) {
     switch (rs) {
-      case 0x00: this.set(rt, this.cop0[rd] | 0); break;
+      case 0x00: this.set(rt, (rd === 9 ? this.steps : this.cop0[rd]) | 0); break;
       case 0x04: if (rd !== 0) this.cop0[rd] = this.get(rt) >>> 0; break;
       case 0x10: {
         if ((ins & 0x3F) === 0x18) {
           const epc = this.cop0[14] >>> 0;
-          if (epc !== 0 && (epc & 0x1FFFFFFF) >= 0x04) this.npc = epc;
+          // ERET no tiene hueco de retardo
+          if (epc !== 0 && (epc & 0x1FFFFFFF) >= 0x04) { this.pc = epc; this.npc = (epc + 4) >>> 0; }
         }
         break;
       }
@@ -311,7 +312,17 @@ class R5900 {
       case 0x0A: case 0x0E: this.fset(sh, Math.ceil(b)); break;
       case 0x0B: case 0x0F: this.fset(sh, Math.floor(b)); break;
       case 0x20: case 0x21: case 0x22: this.fset(sh, b); break;
-      case 0x24: this.fpi[sh] = Math.trunc(b); break;
+      case 0x16: this.fset(sh, a !== 0 ? b / Math.sqrt(Math.abs(a)) : 0); break; // RSQRT
+      case 0x18: this.facc = Math.fround(b + a); break; // ADDA
+      case 0x19: this.facc = Math.fround(b - a); break; // SUBA
+      case 0x1A: this.facc = Math.fround(b * a); break; // MULA
+      case 0x1C: this.fset(sh, this.facc + Math.fround(b * a)); break; // MADD
+      case 0x1D: this.fset(sh, this.facc - Math.fround(b * a)); break; // MSUB
+      case 0x1E: this.facc = Math.fround(this.facc + Math.fround(b * a)); break; // MADDA
+      case 0x1F: this.facc = Math.fround(this.facc - Math.fround(b * a)); break; // MSUBA
+      case 0x28: this.fset(sh, Math.max(b, a)); break; // MAX
+      case 0x29: this.fset(sh, Math.min(b, a)); break; // MIN
+      case 0x24: this.fpi[sh] = Math.max(-0x80000000, Math.min(0x7FFFFFFF, Math.trunc(b))); break;
       case 0x30: this.fpcond = false; break;
       case 0x32: this.fpcond = b === a; break;
       case 0x34: this.fpcond = b < a; break;
