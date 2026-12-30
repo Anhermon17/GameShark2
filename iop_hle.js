@@ -1,4 +1,4 @@
-// iop_hle.js — IOP simulado (SIF RPC) v14.5: SIFCMD flags + anti-spam EndOfHeap
+// iop_hle.js — IOP simulado (SIF RPC) v14.6: ACK UDNL/SIFCMD + SIFCMD flags + anti-spam EndOfHeap
 function attachIOP(cpu, kernel, log) {
   const CMD = { BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
   const NAMES = {
@@ -307,13 +307,20 @@ function attachIOP(cpu, kernel, log) {
       let data = 0;
       for (let i = 0; i < count; i++) {
         const src = rd(a0 + i * 16);
+        const size = rd(a0 + i * 16 + 8);
+        const cmd3 = rd(src + 8);
         if (dmaLog < 12) {
           dmaLog++;
           log('[IOP] SifSetDma desc src=0x' + hex(src) + ' dst=0x' + hex(rd(a0 + i * 16 + 4)) +
-              ' size=' + rd(a0 + i * 16 + 8) + ' pkt: ' +
+              ' size=' + size + ' pkt: ' +
               Array.from({ length: 10 }, (_, j) => hex(rd(src + j * 4))).join(' '));
         }
-        const cid4 = rd(src + 4), cid8 = rd(src + 8);
+        if (cmd3 === 0x80000003 && size >= 64) {
+          const st = kernel.state();
+          st.sifRegs[4] = 0x00070000;
+          once('udnl_ack', 'ACK simulado para SifSetDma 0x80000003 (UDNL/SIFCMD)');
+        }
+        const cid4 = rd(src + 4), cid8 = cmd3;
         if ([CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid4) ||
             [CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid8)) command(c, src, data);
         else data = src;
