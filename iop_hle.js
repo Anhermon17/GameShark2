@@ -13,6 +13,8 @@ function attachIOP(cpu, kernel, log) {
   const sids = new Map(), seen = new Set();
   const fds = new Map();
   const pending = [];
+  const sectors = new Map(), stats = new Map();
+  kernel.state().rpcStats = stats;
   let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0;
 
   const rd = (a) => cpu.read32(a >>> 0) >>> 0;
@@ -110,6 +112,27 @@ function attachIOP(cpu, kernel, log) {
       }
       return 0;
     }
+    const disc = typeof CDVD !== 'undefined' && CDVD.loaded;
+    if (sid === 0x8000059A) return 2; // sceCdDiskReady: SCECdComplete
+    if (sid === 0x80000597 && send) { // sceCdSearchFile
+      // el tamaño del paquete varía según la versión de la biblioteca
+      const off = [32, 36, 40].find((o) => /^[\\\/]/.test(readString(send + o, 2))) ?? 36;
+      const name = readString(send + off), dest = rd(send + off + 256);
+      const info = disc ? CDVD.files.get(CDVD.normalize(name)) : null;
+      log('[IOP] buscar archivo ' + name + (info ? ' -> LBA ' + info.lba : disc ? ' -> no existe' : ' -> no hay ISO cargada'));
+      if (!info || !dest) return 0;
+      wr(dest, info.lba); wr(dest + 4, info.size);
+      const base = CDVD.normalize(name).split('/').pop() + ';1';
+      for (let i = 0; i < 16; i++) cpu.write8(dest + 8 + i, i < 15 ? base.charCodeAt(i) || 0 : 0);
+      return 1;
+    }
+    if (sid === 0x80000595 && fn === 1 && send) { // sceCdRead
+      const key = rd(send) + ':' + rd(send + 4), data = sectors.get(key), buf = rd(send + 8);
+      if (!data || !buf) { log('[IOP] sceCdRead sin datos, LBA:cantidad ' + key); return 0; }
+      writeBytes(buf, data);
+      sectors.delete(key);
+      return 1;
+    }
     if (sid >= 0x80000590 && sid <= 0x800005FF) {
       once('cdvd' + fn, 'cdvd #' + fn);
       if (recv && recvSize >= 8) { wr(recv + 4, 0x14); }
@@ -156,6 +179,8 @@ function attachIOP(cpu, kernel, log) {
       const size = std ? rd(pkt + 32) : rd(pkt + 44);
       once('c' + sid + ':' + fn, 'llamada ' + (NAMES[sid] || '0x' + hex(sid >>> 0)) + ' #' + fn);
       for (let i = 0; i < size && recv; i += 4) wr(recv + i, 0);
+      const tag = (NAMES[sid] || '0x' + hex(sid >>> 0)) + '@' + hex(sid >>> 0) + '#' + fn;
+      stats.set(tag, (stats.get(tag) || 0) + 1);
       let result = 0;
       try {
         result = service(sid, fn, send, recv, size);
@@ -178,6 +203,17 @@ function attachIOP(cpu, kernel, log) {
       if (!std && rd(src + 8) !== CMD.CALL) { data = src; continue; }
       const sid = sids.get(std ? rd(src + 16) : rd(src + 28));
       const fn = std ? rd(src + 20) : rd(src + 32);
+      if (sid === 0x80000595 && fn === 1 && data) {
+        const lsn = rd(data), n = rd(data + 4), key = lsn + ':' + n;
+        if (sectors.has(key) || !n || n > 8192) continue;
+        const k = kernel.state();
+        c.pc = c.lastPc >>> 0; c.npc = (c.lastPc + 4) >>> 0;
+        k.ioPending = CDVD.readSectors(lsn, n)
+          .then((d) => sectors.set(key, d))
+          .catch((e) => { log('[IOP] error de disco: ' + e.message); sectors.set(key, null); })
+          .then(() => { k.ioPending = null; });
+        return true;
+      }
       if (sid !== 0x80000001 || (fn !== 0 && fn !== 12) || !data) continue;
       const name = readString(rd(data));
       const key = CDVD.normalize(name);

@@ -60,6 +60,7 @@ const CDVD = (() => {
       .replace(/^cdrom0:\\/i, '')
       .replace(/^cdrom0:/i, '')
       .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
       .replace(/;1$/i, '')
       .toUpperCase();
   }
@@ -147,6 +148,7 @@ const CDVD = (() => {
     loadISO,
     loadBootELF,
     readFile,
+    readSectors,
     readFileAsync,
     preload,
     normalize,
