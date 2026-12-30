@@ -1,176 +1,146 @@
-// cdvd.js — CDVD HLE v13.2 por streaming seguro, sin cargar toda la ISO en RAM
-const CDVD = (() => {
-  let file = null;
-  let sectorSize = 2048;
-  let files = new Map();
-  let cache = new Map();
-  let bootPath = null;
-  let logFn = console.log;
-  const SECTOR = 2048;
-  const log = (m) => logFn(m);
+// cdvd.js — Lector ISO9660/UDF + precarga por pedazos para PS2
+const CDVD = {
+  file: null, size: 0, sectorSize: 2048, sectorOffset: 0,
+  files: new Map(), cache: new Map(), bootPath: '', loaded: false, log: null,
 
-  function sectorOffset(lba) {
-    if (sectorSize === 2048) return lba * 2048;
-    if (sectorSize === 2352) return lba * 2352 + 24;
-    throw new Error('Tamaño de sector no soportado: ' + sectorSize);
-  }
+  normalize(p) {
+    return String(p || '').replace(/^[a-z0-9]+:/i, '').replace(/\\/g, '/').replace(/;.*$/, '').replace(/^\/+/, '').toUpperCase();
+  },
 
-  function totalSectors() {
-    if (!file) return 0;
-    return Math.floor(file.size / sectorSize);
-  }
+  async readSlice(off, len) {
+    const buf = await this.file.slice(off, off + len).arrayBuffer();
+    return new Uint8Array(buf);
+  },
 
-  async function readSectors(lba, count = 1) {
-    if (!file) throw new Error('CDVD: no hay ISO cargada');
-    const out = new Uint8Array(count * SECTOR);
-    for (let i = 0; i < count; i++) {
-      const off = sectorOffset(lba + i);
-      if (off < 0 || off + SECTOR > file.size) {
-        throw new Error('CDVD: lectura fuera de la ISO, LBA ' + (lba + i));
-      }
-      const buf = await file.slice(off, off + SECTOR).arrayBuffer();
-      out.set(new Uint8Array(buf), i * SECTOR);
+  async readSector(lba) {
+    const key = lba >>> 0;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const off = this.sectorOffset + key * this.sectorSize;
+    if (off + this.sectorSize > this.size) return null;
+    const raw = await this.readSlice(off, this.sectorSize);
+    const data = this.sectorSize === 2048 ? raw : raw.slice(24, 2072);
+    if (this.cache.size > 512) {
+      const first = this.cache.keys().next().value;
+      this.cache.delete(first);
+    }
+    this.cache.set(key, data);
+    return data;
+  },
+
+  async readSectorsSafe(lba, count) {
+    const n = Math.max(1, Math.min(count | 0, 2048));
+    const out = new Uint8Array(n * 2048);
+    for (let i = 0; i < n; i++) {
+      const sec = await this.readSector((lba >>> 0) + i);
+      if (!sec) return i === 0 ? null : out.subarray(0, i * 2048);
+      out.set(sec, i * 2048);
     }
     return out;
-  }
+  },
 
-  async function readSectorsSafe(lba, count = 1) {
-    if (!file || lba < 0 || count <= 0) return null;
-    const maxSectors = totalSectors();
-    if (lba >= maxSectors) return null;
-    const safeCount = Math.min(count, maxSectors - lba);
-    const out = new Uint8Array(count * SECTOR);
-    const data = await readSectors(lba, safeCount);
-    out.set(data, 0);
-    return out;
-  }
+  async detectFormat() {
+    for (const [secSize, off] of [[2048, 0], [2352, 24], [2352, 16]]) {
+      const pvdOff = off + 16 * secSize;
+      if (pvdOff + 2048 > this.size) continue;
+      const pvd = await this.readSlice(pvdOff, 2048);
+      const id = String.fromCharCode(pvd[1], pvd[2], pvd[3], pvd[4], pvd[5]);
+      if (pvd[0] === 1 && id === 'CD001') {
+        this.sectorSize = secSize;
+        this.sectorOffset = off;
+        return pvd;
+      }
+    }
+    throw new Error('No se encontró cabecera ISO9660 (CD001)');
+  },
 
-  async function parseDir(lba, size, prefix = '') {
-    const data = await readSectors(lba, Math.ceil(size / SECTOR));
+  readU32LE(dv, off) {
+    return dv.getUint32(off, true);
+  },
+
+  async walkDir(lba, size, prefix = '', depth = 0) {
+    if (depth > 8 || !lba || !size) return;
+    const bytes = await this.readSectorsSafe(lba, Math.ceil(size / 2048));
+    if (!bytes) return;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let pos = 0;
-    while (pos < size) {
-      const len = data[pos];
-      if (len === 0) {
-        pos = (Math.floor(pos / SECTOR) + 1) * SECTOR;
-        if (pos >= size) break;
+    while (pos < bytes.length) {
+      const len = bytes[pos];
+      if (!len) {
+        pos = (Math.floor(pos / 2048) + 1) * 2048;
         continue;
       }
-      const dv = new DataView(data.buffer, data.byteOffset + pos, len);
-      const fileLba = dv.getUint32(2, true);
-      const fileSize = dv.getUint32(10, true);
-      const flags = data[pos + 25];
-      const nameLen = data[pos + 32];
+      if (pos + len > bytes.length) break;
+      const extLba = this.readU32LE(dv, pos + 2);
+      const extSize = this.readU32LE(dv, pos + 10);
+      const flags = bytes[pos + 25];
+      const nameLen = bytes[pos + 32];
       let name = '';
-      for (let i = 0; i < nameLen; i++) name += String.fromCharCode(data[pos + 33 + i]);
-      if (name !== '\x00' && name !== '\x01') {
-        const clean = name.replace(/;1$/i, '').toUpperCase();
-        const full = prefix ? prefix + '/' + clean : clean;
-        if (flags & 2) await parseDir(fileLba, fileSize, full);
-        else files.set(full, { lba: fileLba, size: fileSize });
+      for (let i = 0; i < nameLen; i++) name += String.fromCharCode(bytes[pos + 33 + i]);
+      name = name.replace(/;.*$/, '');
+      if (name && name !== '\0' && name !== '\x01') {
+        const full = this.normalize(prefix ? prefix + '/' + name : name);
+        if (flags & 2) {
+          await this.walkDir(extLba, extSize, full, depth + 1);
+        } else if (full) {
+          this.files.set(full, { lba: extLba, size: extSize, data: null });
+        }
       }
       pos += len;
     }
-  }
+  },
 
-  function normalize(path) {
-    return String(path)
-      .replace(/^cdrom0:\\/i, '')
-      .replace(/^cdrom0:/i, '')
-      .replace(/\\/g, '/')
-      .replace(/^\/+/, '')
-      .replace(/;1$/i, '')
-      .toUpperCase();
-  }
-
-  async function readFileAsync(path) {
-    const key = normalize(path);
-    if (cache.has(key)) return cache.get(key);
-    const f = files.get(key);
-    if (!f) return null;
-    log('[CDVD] leyendo ' + key + ' (' + (f.size / 1024).toFixed(0) + ' KB) por pedazos...');
-    const out = new Uint8Array(f.size);
-    const CHUNK_SECTORS = 256;
-    let doneSectors = 0;
-    const total = Math.ceil(f.size / SECTOR);
-    while (doneSectors < total) {
-      const n = Math.min(CHUNK_SECTORS, total - doneSectors);
-      const data = await readSectors(f.lba + doneSectors, n);
-      const bytes = Math.min(data.length, f.size - doneSectors * SECTOR);
-      out.set(data.subarray(0, bytes), doneSectors * SECTOR);
-      doneSectors += n;
-    }
-    cache.set(key, out);
-    return out;
-  }
-
-  function readFile(path) {
-    const key = normalize(path);
-    return cache.get(key) || null;
-  }
-
-  async function loadISO(f, logger) {
-    if (logger) logFn = logger;
-    file = f;
-    files.clear();
-    cache.clear();
-    bootPath = null;
-
-    let found = false;
-    for (const ss of [2048, 2352]) {
-      sectorSize = ss;
-      try {
-        const s16 = await readSectors(16, 1);
-        const magic = String.fromCharCode(s16[1], s16[2], s16[3], s16[4], s16[5]);
-        if (magic === 'CD001') { found = true; break; }
-      } catch (e) {}
-    }
-    if (!found) throw new Error('No es una ISO9660 válida');
-
-    const pvd = await readSectors(16, 1);
+  async loadISO(file, log) {
+    this.file = file;
+    this.size = file.size;
+    this.log = log || console.log;
+    this.files.clear();
+    this.cache.clear();
+    this.loaded = false;
+    const pvd = await this.detectFormat();
     const dv = new DataView(pvd.buffer, pvd.byteOffset, pvd.byteLength);
-    const rootLba = dv.getUint32(156 + 2, true);
-    const rootSize = dv.getUint32(156 + 10, true);
-    await parseDir(rootLba, rootSize);
+    const rootLba = this.readU32LE(dv, 156 + 2);
+    const rootSize = this.readU32LE(dv, 156 + 10);
+    this.log(`[CDVD] ISO: ${file.name} ${(file.size / 1048576).toFixed(1)} MB, sector=${this.sectorSize}`);
+    await this.walkDir(rootLba, rootSize);
+    const names = [...this.files.keys()];
+    this.log(`[CDVD] Archivos: ${names.slice(0, 30).join(', ')}${names.length > 30 ? ` (+${names.length - 30})` : ''}`);
+    this.loaded = true;
+  },
 
-    log('[CDVD] ISO: ' + file.name + ' ' + (file.size / 1024 / 1024).toFixed(1) + ' MB, sector=' + sectorSize);
-    log('[CDVD] Archivos: ' + [...files.keys()].slice(0, 30).join(', '));
+  readFile(name) {
+    const entry = this.files.get(this.normalize(name));
+    return entry ? entry.data : null;
+  },
 
-    const cnf = await readFileAsync('SYSTEM.CNF');
-    if (!cnf) throw new Error('La ISO no tiene SYSTEM.CNF');
-    const text = new TextDecoder().decode(cnf);
-    log('[CDVD] SYSTEM.CNF:\n' + text.trim());
-    const m = text.match(/BOOT2\s*=\s*(\S+)/i);
-    if (!m) throw new Error('SYSTEM.CNF sin BOOT2');
-    bootPath = m[1].trim();
-    log('[CDVD] BOOT2 = ' + bootPath);
-    return { bootPath, files: [...files.keys()] };
-  }
+  async preload(name, maxBytes = 16 * 1024 * 1024) {
+    const key = this.normalize(name);
+    const entry = this.files.get(key);
+    if (!entry) return null;
+    if (entry.data) return entry.data;
+    if (entry.size > maxBytes) {
+      this.log(`[CDVD] omitiendo precarga de ${key} (${(entry.size / 1048576).toFixed(1)} MB)`);
+      return null;
+    }
+    this.log(`[CDVD] leyendo ${key} (${Math.ceil(entry.size / 1024)} KB) por pedazos...`);
+    const bytes = await this.readSectorsSafe(entry.lba, Math.ceil(entry.size / 2048));
+    if (!bytes) return null;
+    entry.data = bytes.slice(0, entry.size);
+    return entry.data;
+  },
 
-  async function loadBootELF(cpu) {
-    if (!bootPath) throw new Error('CDVD: carga primero una ISO');
-    const elf = await readFileAsync(bootPath);
-    if (!elf) throw new Error('No se encontró el ejecutable: ' + bootPath);
-    const entry = loadELF(cpu, elf.slice().buffer);
-    log('[CDVD] ELF del juego cargado. Entry: 0x' + hex(entry));
+  async loadBootELF(cpu) {
+    const cnfBytes = await this.preload('SYSTEM.CNF', 65536);
+    if (!cnfBytes) throw new Error('No se pudo leer SYSTEM.CNF');
+    const cnfText = new TextDecoder().decode(cnfBytes);
+    this.log('[CDVD] SYSTEM.CNF:\n' + cnfText.trim());
+    const m = cnfText.match(/BOOT2\s*=\s*([^\r\n]+)/i);
+    if (!m) throw new Error('BOOT2 no encontrado en SYSTEM.CNF');
+    this.bootPath = this.normalize(m[1].trim());
+    this.log('[CDVD] BOOT2 = ' + m[1].trim());
+    const elfBytes = await this.preload(this.bootPath, 16 * 1024 * 1024);
+    if (!elfBytes) throw new Error('No se pudo leer ' + this.bootPath);
+    const entry = loadELF(cpu, elfBytes.buffer);
+    this.log('[CDVD] ELF del juego cargado. Entry: 0x' + hex(entry));
     return entry;
-  }
-
-  async function preload(path) {
-    return readFileAsync(path);
-  }
-
-  return {
-    loadISO,
-    loadBootELF,
-    readFile,
-    readSectors,
-    readSectorsSafe,
-    readFileAsync,
-    preload,
-    normalize,
-    totalSectors,
-    get bootPath() { return bootPath; },
-    get files() { return files; },
-    get loaded() { return !!file; },
-  };
-})();
+  },
+};
