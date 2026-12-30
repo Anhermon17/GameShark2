@@ -1,4 +1,4 @@
-// Kernel HLE v12.8 — VIF1 MPG, validación DMAC y pruebas de integración
+// Kernel HLE v12.9 — SIF DMA lifecycle, VIF1/GIF telemetry and diagnostics
 const SYSCALL_NAMES = {
   0x01:'ResetEE',0x02:'SetGsCrt',0x04:'Exit',0x06:'LoadExecPS2',0x07:'ExecPS2',
   0x10:'AddIntcHandler',0x11:'RemoveIntcHandler',0x12:'AddDmacHandler',0x13:'RemoveDmacHandler',
@@ -11,7 +11,7 @@ const SYSCALL_NAMES = {
   0x3C:'InitMainThread',0x3D:'InitHeap',0x3E:'EndOfHeap',
   0x40:'CreateSema',0x41:'DeleteSema',0x42:'SignalSema',0x43:'iSignalSema',
   0x44:'WaitSema',0x45:'PollSema',0x46:'iPollSema',
-  0x4A:'SetOsdConfigParam',0x4B:'GetOsdConfigParam',0x5B:'GetEntryAddress',0x64:'FlushCache',
+  0x4A:'SetOsdConfigParam',0x4B:'GetOsdConfigParam',0x5B:'GetEntryAddress',0x64:'FlushCache',0x6B:'SifStopDma',
   0x70:'GsGetIMR',0x71:'GsPutIMR',0x72:'iGsGetIMR',0x73:'SetVSyncFlag',
   0x74:'SetSyscall',0x75:'_print',
   0x76:'SifDmaStat',0x77:'SifSetDma',0x78:'SifSetDChain',0x79:'SifSetReg',0x7A:'SifGetReg',
@@ -34,7 +34,7 @@ const CHCR = { DIR_FROMMEM:1, MOD_NORMAL:0, MOD_CHAIN:1, MOD_ILEAVE:2, STR:1<<8 
 const TH = { RUN:0, READY:1, WAIT:2, SLEEP:3, SUSP:4, ZOMBIE:5 };
 
 function createKernel(cpu, log) {
-  log('[kernel_v12.8 — SifGetReg 0x60000]');
+  log('[kernel_v12.9 — SIF DMA lifecycle + VIF/GIF telemetry]');
   const k = {
     sp:0,heapEnd:0,imr:0n,nextId:1,semas:new Map(),threads:new Map(),
     mainThreadId:1,currentThread:1,intr:0,intrMask:0,dmacMask:0,ioPending:null,
@@ -42,7 +42,9 @@ function createKernel(cpu, log) {
     dmacCh:Array.from({length:10},()=>({chcr:0,madr:0,qwc:0,tadr:0,asr0:0,asr1:0,active:false,chainStack:[]})),
     dmacStat:0,dmacCtrl:0,gsPmode:0,gsBgcolor:0,gsCsr:0,gsImr:0,
     vif0Stat:0,vif1Stat:0,gifStat:0,sifMscom:0,sifSmcom:0,sifMsflg:0,sifSmflg:0,sifCtrl:0,
-    sifRegs:{4:0x60000},
+    sifRegs:{3:0,4:0x60000}, sifSysRegs:{0:0,1:0,2:1},
+    sifDChainEnabled:false,
+    hwStats:{dmacStarts:Array(10).fill(0),dmacTags:Array(10).fill(0),dmacQwc:Array(10).fill(0),dmacWords:Array(10).fill(0),vif1Words:0,vif1Commands:0,vif1UnpackCommands:0,vif1MpgWords:0,vif1Mscal:0,vu1Runs:0},
     vsync:0,onVSync:null,stepsPerVSync:200000,padProvider:null,nextVSync:0,
     idle:false,idleTicks:0,inIntr:false,vsFlag1:0,vsFlag2:0,sifDma:new Map(),osd:0x34010,
   };
@@ -122,6 +124,7 @@ function createKernel(cpu, log) {
   vifReset();
   const take = (n, fn) => { vif.left = n; vif.sink = fn; };
   function unpack(cmd, num, imm) {
+    k.hwStats.vif1UnpackCommands++;
     const vn = ((cmd >>> 2) & 3) + 1, bits = 32 >>> (cmd & 3), n = num || 256;
     if (bits < 8) throw new Error('VIF V4-5 no implementado');
     const addr = (imm & 0x3FF) + (imm & 0x8000 ? vif.tops : 0), usn = imm & 0x4000;
@@ -146,7 +149,9 @@ function createKernel(cpu, log) {
     });
   }
   function vif1ReceiveWord(w) {
+    k.hwStats.vif1Words++;
     if (vif.left) { vif.left--; vif.sink(w >>> 0); return; }
+    k.hwStats.vif1Commands++;
     const cmd = (w >>> 24) & 0x7F, num = (w >>> 16) & 0xFF, imm = w & 0xFFFF;
     if (cmd >= 0x60) return unpack(cmd, num, imm);
     switch (cmd) {
@@ -157,7 +162,9 @@ function createKernel(cpu, log) {
       case 0x14: case 0x15: case 0x17:
         if (typeof VU1 !== 'undefined') {
           VU1.top = vif.tops; vif.dbf ^= 1; vif.tops = vif.base + vif.dbf * vif.ofst;
+          k.hwStats.vif1Mscal++;
           VU1.run(cmd === 0x17 ? VU1.pc : imm, 65536);
+          k.hwStats.vu1Runs++;
         }
         break;
       case 0x20: take(1, () => {}); break;
@@ -167,6 +174,7 @@ function createKernel(cpu, log) {
         take((num || 256) * 2, (x) => {
           if (typeof VU1 !== 'undefined' && VU1.microDv) {
             VU1.microDv.setUint32(at % VU1.micro.length, x, true);
+            k.hwStats.vif1MpgWords++;
             at += 4;
           }
         });
@@ -177,11 +185,13 @@ function createKernel(cpu, log) {
     }
   }
   function dmacSendToPeripheral(ch, ...words) {
+    k.hwStats.dmacWords[ch] += words.length;
     if (ch === 2 && typeof GS !== 'undefined') for (const w of words) GS.writeGif(0x60, w);
     else if (ch === 1) words.forEach((w) => vif1ReceiveWord(w));
   }
   function dmacTransfer(ch) {
     const c = k.dmacCh[ch];
+    k.hwStats.dmacStarts[ch]++;
     if (!c.active) return true;
     const mode = (c.chcr >>> 2) & 3, isChain = (mode === 1);
     const fail = (message) => {
@@ -191,6 +201,7 @@ function createKernel(cpu, log) {
     };
     if (!isChain) {
       const qwc = c.qwc >>> 0;
+      k.hwStats.dmacQwc[ch] += qwc;
       if (qwc === 0) { c.active = false; c.chcr &= ~CHCR.STR; k.dmacStat |= (1 << ch); return true; }
       const madr = (c.madr & 0x1FFFFFF0) >>> 0;
       const bytes = qwc * 16;
@@ -209,6 +220,8 @@ function createKernel(cpu, log) {
     if (tag + 16 > RAM_SIZE) return fail('TADR fuera de RAM');
     const lo = cpu.dv.getUint32(tag, true), addr = cpu.dv.getUint32(tag + 4, true) & 0x1FFFFFF0;
     const qwc = lo & 0xFFFF, id = (lo >>> 28) & 7, next = tag + 16;
+    k.hwStats.dmacTags[ch]++;
+    k.hwStats.dmacQwc[ch] += qwc;
     const data = (id === 0 || id === 3 || id === 4) ? addr : next;
     if (data + qwc * 16 > RAM_SIZE) return fail('área de datos de cadena fuera de RAM');
     if (ch === 1 && (c.chcr & 0x40)) {
@@ -470,14 +483,48 @@ function createKernel(cpu, log) {
       ret(old);
     },
     0x75: () => ret(0),
-    0x76: () => ret(0),
+    // SifStopDma detiene el canal SIF0 (DMAC ch5), no recibe un ID de transferencia.
+    0x6B: () => {
+      const ch = k.dmacCh[5];
+      ch.active = false; ch.chcr &= ~CHCR.STR;
+      k.dmacStat |= (1 << 5);
+      k.sifDChainEnabled = false;
+      k.hwStats.sifDChainStops = (k.hwStats.sifDChainStops || 0) + 1;
+      ret(0);
+    },
+    // sceSifDmaStat devuelve un valor >= 0 mientras sigue ocupado y negativo al terminar.
+    0x76: () => {
+      const id = arg(0), transfer = k.sifDma.get(id);
+      ret(!transfer || transfer.done || transfer.cancelled ? -1 : id);
+    },
     0x77: () => {
       const id = k.nextId++;
-      k.sifDma.set(id, { addr: arg(0), count: arg(1), done: true }); ret(id);
+      k.sifDma.set(id, { addr: arg(0) >>> 0, count: arg(1) >>> 0, done: true, cancelled: false });
+      // Mantener acotada la tabla: solo los IDs recientes son consultables.
+      if (k.sifDma.size > 256) {
+        for (const [oldId, item] of k.sifDma) { if (item.done || item.cancelled) { k.sifDma.delete(oldId); break; } }
+      }
+      ret(id);
     },
-    0x78: () => ret(0),
-    0x79: () => { k.sifRegs[arg(0)] = (k.sifRegs[arg(0)] | 0) | arg(1); ret(0); },
-    0x7A: () => ret(k.sifRegs[arg(0)] | 0),
+    // SifSetDChain habilita la recepción en SIF0 mediante DMAC canal 5.
+    0x78: () => {
+      const ch = k.dmacCh[5];
+      ch.chcr = 0x184; ch.active = true;
+      k.sifDChainEnabled = true;
+      k.hwStats.sifDChainStarts = (k.hwStats.sifDChainStarts || 0) + 1;
+      ret(0);
+    },
+    0x79: () => {
+      const reg = arg(0) >>> 0, value = arg(1) >>> 0;
+      if (reg & 0x80000000) k.sifSysRegs[reg & 0x7FFFFFFF] = value;
+      else if (reg === 3 || reg === 4) k.sifRegs[reg] = ((k.sifRegs[reg] || 0) | value) >>> 0;
+      else k.sifRegs[reg] = value;
+      ret(0);
+    },
+    0x7A: () => {
+      const reg = arg(0) >>> 0;
+      ret((reg & 0x80000000) ? (k.sifSysRegs[reg & 0x7FFFFFFF] || 0) : (k.sifRegs[reg] || 0));
+    },
     0x7B: () => { cpu.halted = true; log('  ExecOSD: terminando'); ret(0); },
     0x7C: () => ret(-1),
     0x7D: () => ret(0),
@@ -563,7 +610,7 @@ function createKernel(cpu, log) {
   }
 
   return {
-    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.8',
+    handler, HW, DMAC, schedule, callGuest, report, vif1ReceiveWord, version: 'v12.9',
     reset() {
       Object.assign(k, {
         sp:0,heapEnd:0,imr:0n,nextId:1,mainThreadId:1,currentThread:1,
@@ -571,7 +618,10 @@ function createKernel(cpu, log) {
         vif0Stat:0,vif1Stat:0,gifStat:0,sifMscom:0,sifSmcom:0,sifMsflg:0,sifSmflg:0,
         sifCtrl:0,vsync:0,osd:0x34010,
       });
-      k.sifRegs = { 4: 0x60000 };
+      k.sifRegs = { 3: 0, 4: 0x60000 };
+      k.sifSysRegs = { 0: 0, 1: 0, 2: 1 };
+      k.sifDChainEnabled = false;
+      for (const key of Object.keys(k.hwStats)) { if (Array.isArray(k.hwStats[key])) k.hwStats[key].fill(0); else k.hwStats[key] = 0; }
       k.semas.clear(); k.threads.clear(); k.sifDma.clear();
       userRet.length = 0; intc.length = 0; intStack.length = 0; intQueue.length = 0;
       k.nextVSync = 0; k.idle = false; k.inIntr = false;

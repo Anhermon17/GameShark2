@@ -17,6 +17,7 @@ const GS = {
   test: 0, alpha: 0, fba: 0, fogcol: 0, prmod: 0,
   queue: [], qw: [], gif: null, gifDone: true, eop: 0,
   frameReady: false, primCount: 0, verbose: false, log: null,
+  telemetry: { gifWords: 0, gifQwords: 0, gifTags: 0, gifRegisterWrites: 0, primitivesByType: {} },
   imr: 0, csr: 0,
   blt: { bp: 0, bw: 0, psm: 0, x: 0, y: 0, w: 0, h: 0, dir: -1, active: false, pxIdx: 0, acc: 0, nbits: 0 },
 
@@ -48,6 +49,7 @@ const GS = {
     this.texW = this.texH = this.texPSM = 0; this.texReady = false;
     this.test = this.alpha = this.fba = this.fogcol = this.prmod = 0;
     this.frameReady = false; this.primCount = 0;
+    this.telemetry = { gifWords: 0, gifQwords: 0, gifTags: 0, gifRegisterWrites: 0, primitivesByType: {} };
     this.gif = null; this.gifDone = true; this.eop = 0;
     this.blt = { bp: 0, bw: 0, psm: 0, x: 0, y: 0, w: 0, h: 0, dir: -1, active: false, pxIdx: 0, acc: 0, nbits: 0 };
     this.imr = this.csr = 0;
@@ -87,10 +89,13 @@ const GS = {
   },
 
   processGifData(v) {
+    this.telemetry.gifWords++;
     this.qw.push(v >>> 0);
     if (this.qw.length < 4) return;
     const [a, b, c, d] = this.qw.splice(0), g = this.gif;
+    this.telemetry.gifQwords++;
     if (!g) {
+      this.telemetry.gifTags++;
       const nloop = a & 0x7FFF, flg = (b >>> 26) & 3, nreg = (b >>> 28) || 16;
       this.eop = (a >>> 15) & 1;
       if (nloop && flg === 0 && (b & 0x4000)) this.reg(0, (b >>> 15) & 0x7FF, 0);
@@ -121,6 +126,7 @@ const GS = {
   },
 
   reg(r, lo, hi) {
+    this.telemetry.gifRegisterWrites++;
     switch (r) {
       case 0x00:
         this.primType = lo & 7; this.iip = (lo >>> 3) & 1; this.tme = (lo >>> 4) & 1;
@@ -266,12 +272,12 @@ const GS = {
     }
   },
 
-  drawTriangle(a, b, c) { this.fillTriangle(a, b, c); this.frameReady = true; this.primCount++; },
+  drawTriangle(a, b, c) { this.fillTriangle(a, b, c); this.frameReady = true; this.primCount++; this.telemetry.primitivesByType[this.primType] = (this.telemetry.primitivesByType[this.primType] || 0) + 1; },
   drawSprite(a, b) {
     const [xs, xe] = a.x < b.x ? [a.x, b.x] : [b.x, a.x];
     const [ys, ye] = a.y < b.y ? [a.y, b.y] : [b.y, a.y];
     this.fillSprite(xs, ys, xe - xs, ye - ys, a, b);
-    this.frameReady = true; this.primCount++;
+    this.frameReady = true; this.primCount++; this.telemetry.primitivesByType[this.primType] = (this.telemetry.primitivesByType[this.primType] || 0) + 1;
   },
 
   fillTriangle(a, b, c) {

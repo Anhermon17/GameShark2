@@ -110,6 +110,36 @@ test('LLD/SCD: sincronización de 64 bits', () => {
   assert.equal(result[2], 0xFEDCBA98);
 });
 
+test('CPU SLTU64: comparación sin signo devuelve 1 para 0x01... < 0x0F...', () => {
+  const result = evalIn(`(() => { const c=new R5900(); c.set64(2,0x01ab07a179cf1000n); c.set64(17,0x0fffffffffffffffn); c.special(0x0051102b,0,2,0,c.get(2),c.get(17)); return c.get(2); })()`);
+  assert.equal(result, 1);
+});
+
+test('SIF DMA: SifDmaStat devuelve negativo al completar', () => {
+  const result = evalIn(`(() => { const c=new R5900(); const k=createKernel(c,()=>{}); c.set(3,0x77); c.set(4,0x1000); c.set(5,1); k.handler(c); const id=c.get(2); c.set(3,0x76); c.set(4,id); k.handler(c); return [id,c.get(2)]; })()`);
+  assert.deepEqual(Array.from(result), [1, -1]);
+});
+
+test('SIF: SifSetDChain habilita canal 5 y SifStopDma lo detiene', () => {
+  const result = evalIn(`(() => { const c=new R5900(); const k=createKernel(c,()=>{}); c.set(3,0x78); k.handler(c); const started=k.dmacState().ch[5]; c.set(3,0x6b); k.handler(c); const stopped=k.dmacState().ch[5]; return [started.chcr,started.active,stopped.chcr,stopped.active,c.get(2)]; })()`);
+  assert.deepEqual(Array.from(result), [0x184,true,0x84,false,0]);
+});
+
+test('IOP HLE: SifDmaStat y SifStopDma llegan al kernel en vez de ignorarse', () => {
+  const result = evalIn(`(() => { const c=new R5900(); const k=createKernel(c,()=>{}); c.syscall=attachIOP(c,k,()=>{}); c.set(3,0x77); c.set(4,0x1000); c.set(5,1); c.syscall(c); const id=c.get(2); c.set(3,0x76); c.set(4,id); c.syscall(c); const status=c.get(2); c.set(3,0x78); c.syscall(c); c.set(3,0x6b); c.syscall(c); return [id,status,k.dmacState().ch[5].active,k.state().hwStats.sifDChainStops]; })()`);
+  assert.deepEqual(Array.from(result), [1, -1, false, 1]);
+});
+
+test('SIF: los registros de software y hardware no colisionan', () => {
+  const result = evalIn(`(() => { const c=new R5900(); const k=createKernel(c,()=>{}); c.set(3,0x79); c.set(4,0x80000001|0); c.set(5,0x12345678); k.handler(c); c.set(3,0x7A); c.set(4,0x80000001|0); k.handler(c); const sys=c.get(2)>>>0; c.set(3,0x79); c.set(4,4); c.set(5,0x10000); k.handler(c); c.set(3,0x7A); c.set(4,4); k.handler(c); return [sys,c.get(2)>>>0]; })()`);
+  assert.deepEqual(Array.from(result), [0x12345678, 0x70000]);
+});
+
+test('GIF: el monitor cuenta palabras, QW y tags', () => {
+  const result = evalIn(`(() => { GS.width=8; GS.height=8; GS.framebuffer=new Uint32Array(64); GS.resetState(); [0x8000,0,0,0].forEach(w=>GS.writeGif(0x60,w)); return [GS.telemetry.gifWords,GS.telemetry.gifQwords,GS.telemetry.gifTags]; })()`);
+  assert.deepEqual(Array.from(result), [4,1,1]);
+});
+
 test('COP1 ROUND.W.S usa redondeo al par', () => {
   const result = evalIn(`(() => { const c = new R5900(); c.fpr[1] = 2.5; c.write32(0x100000, ${cop1(0x10, 0, 1, 3, 0x0C)}); c.reset(0x100000); c.fpr[1] = 2.5; c.step(); const a = c.fpi[3]; c.pc = 0x100000; c.npc = 0x100004; c.fpr[1] = 3.5; c.step(); return [a, c.fpi[3]]; })()`);
   assert.equal(result[0], 2);

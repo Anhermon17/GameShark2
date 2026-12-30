@@ -14,6 +14,7 @@ function attachIOP(cpu, kernel, log) {
   const sectors = new Map(), misses = new Map(), stats = new Map();
   kernel.state().rpcStats = stats;
   let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0, heapCalls = 0;
+  const heapSites = new Map();
 
   const rd = (a) => cpu.read32(a >>> 0) >>> 0;
   const wr = (a, v) => cpu.write32(a >>> 0, v >>> 0);
@@ -281,22 +282,19 @@ function attachIOP(cpu, kernel, log) {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
     if (n === 0x3E) {
       heapCalls++;
-      if (heapCalls === 200 || heapCalls === 5000) {
-        once('heaploop' + heapCalls, 'EndOfHeap x' + heapCalls + ' en pc=0x' + hex(c.pc) + ' ra=0x' + hex(c.get(31)));
+      const site = 'pc=0x' + hex(c.lastPc || c.pc) + ' ra=0x' + hex(c.get(31));
+      const siteCount = (heapSites.get(site) || 0) + 1;
+      heapSites.set(site, siteCount);
+      if ([1, 100, 1000, 5000, 20000].includes(heapCalls) || [100, 1000, 5000, 20000].includes(siteCount)) {
+        once('heapdiag:' + heapCalls + ':' + site + ':' + siteCount, 'EndOfHeap total=' + heapCalls + ' sitio=' + site + ' repeticiones=' + siteCount + ' heapEnd=0x' + hex(kernel.state().heapEnd));
       }
     }
     if (n === 0x79) {
       const val = c.get(5) >>> 0;
-      once('sifset' + a0 + ':' + val, 'SifSetReg reg=' + a0 + ' val=0x' + hex(val));
-      if (a0 === 4) {
-        const st = kernel.state();
-        st.sifRegs[4] = ((st.sifRegs[4] | 0) | val) & ~0x10000;
-      }
+      once('sifset' + a0 + ':' + val, 'SifSetReg reg=0x' + hex(a0) + ' val=0x' + hex(val));
     }
-    if (n === 0x7A && a0 === 0x80000002) return c.set(2, 1);
     if (n === 0x6E) return;
     if (n === 0x04) log('[IOP] el programa llamó a Exit(' + c.get(4) + ')');
-    if (n === 0x76) return c.set(2, -1);
     if (n === 0x6F) {
       for (let i = 0; i < c.get(5); i++) c.write8((a0 + i) >>> 0, 0);
       return c.set(2, 0);
@@ -316,9 +314,13 @@ function attachIOP(cpu, kernel, log) {
               Array.from({ length: 10 }, (_, j) => hex(rd(src + j * 4))).join(' '));
         }
         if (cmd3 === 0x80000003 && size >= 64) {
+          // 0x80000003 es SIF_CMD_RESET_CMD (solicitud de reinicio del IOP).
+          // El runtime no contiene un IOP ejecutable; se expone el evento y las
+          // banderas de estado existentes sin fingir una respuesta RPC.
           const st = kernel.state();
-          st.sifRegs[4] = 0x00070000;
-          once('udnl_ack', 'ACK simulado para SifSetDma 0x80000003 (UDNL/SIFCMD)');
+          st.sifRegs[4] = ((st.sifRegs[4] || 0) | 0x00040000) >>> 0;
+          st.iopResetRequests = (st.iopResetRequests || 0) + 1;
+          once('iop_reset_req', 'SIF_CMD_RESET_CMD recibido; BOOTEND señalado (reinicio IOP HLE no ejecutado)');
         }
         const cid4 = rd(src + 4), cid8 = cmd3;
         if ([CMD.BIND, CMD.CALL, CMD.RDATA].includes(cid4) ||

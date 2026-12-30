@@ -63,15 +63,15 @@
 <div class="stat"><span>ISO</span><span id="s-iso">no</span></div>
 </div></div></div></div>
 
-<script src="r5900.js?v=163"></script>
-<script src="ps2_mmi.js?v=163"></script>
-<script src="vu_v12.js?v=163"></script>
-<script src="kernel_v12.js?v=163"></script>
-<script src="gs.js?v=163"></script>
-<script src="hardware.js?v=163"></script>
-<script src="iop_hle.js?v=163"></script>
-<script src="cdvd.js?v=163"></script>
-<script src="input.js?v=163"></script>
+<script src="r5900.js?v=164"></script>
+<script src="ps2_mmi.js?v=164"></script>
+<script src="vu_v12.js?v=164"></script>
+<script src="kernel_v12.js?v=164"></script>
+<script src="gs.js?v=164"></script>
+<script src="hardware.js?v=164"></script>
+<script src="iop_hle.js?v=164"></script>
+<script src="cdvd.js?v=164"></script>
+<script src="input.js?v=164"></script>
 <script>
 const cpu = new R5900();
 const $ = (id) => document.getElementById(id);
@@ -101,7 +101,7 @@ try {
   u.set64(2, 0x1ab07a179cf1000n);
   u.set64(17, 0x0fffffffffffffffn);
   u.special(0x0051102b, 0, 2, 0, u.get(2), u.get(17));
-  log('[selftest] sltu64 v0=' + hex(u.get(2)) + ' esperado 00000000');
+  log('[selftest] sltu64 v0=' + hex(u.get(2)) + ' esperado 00000001');
 } catch (e) {
   log('[selftest] ERROR ' + e.message);
 }
@@ -115,6 +115,7 @@ cpu.read32 = function (addr) {
 };
 
 VU1.onXGKick = (addr) => {
+  kstate.hwStats.xgkick = (kstate.hwStats.xgkick || 0) + 1;
   const start = (addr >>> 0) & (VU1.memSize - 1);
   const quads = VU1.memSize / 16;
   GS.gifDone = false;
@@ -123,12 +124,13 @@ VU1.onXGKick = (addr) => {
     for (let j = 0; j < 4; j++) GS.writeGif(0x60, VU1.memRead(qOff + j * 4, 4));
     if (GS.gifDone) return;
   }
-  log('  XGKICK sin EOP');
+  kstate.hwStats.xgkickWithoutEop = (kstate.hwStats.xgkickWithoutEop || 0) + 1;
+  log('  XGKICK sin EOP (sin paquete GIF con EOP)');
 };
 
 const verSpan = $('ver-kernel');
 const verBadge = $('ver-badge');
-if (kernel.version === 'v12.8' || kernel.version === 'v12.7' || kernel.version === 'v12.6') {
+if (kernel.version === 'v12.9' || kernel.version === 'v12.8' || kernel.version === 'v12.7' || kernel.version === 'v12.6') {
   verSpan.textContent = kernel.version + ' ✓';
   verBadge.style.background = '#22c55e';
 } else {
@@ -313,10 +315,23 @@ function runFrame() {
   if (performance.now() - lastWatch > 2000) {
     lastWatch = performance.now();
     const st = kernel.state();
+    const hs = st.hwStats || {};
+    const gs = GS.telemetry || {};
+    const dmacStarted = (hs.dmacStarts || []).map((n, i) => n ? i + ':' + n : '').filter(Boolean).join(',') || 'ninguno';
+    const dmacQwc = (hs.dmacQwc || []).map((n, i) => n ? i + ':' + n : '').filter(Boolean).join(',') || 'ninguno';
+    const dmacWords = (hs.dmacWords || []).map((n, i) => n ? i + ':' + n : '').filter(Boolean).join(',') || 'ninguno';
     log('[watch] pc=0x' + hex(cpu.pc) + ' steps=' + cpu.steps + ' vsync=' + st.vsync +
         ' hilos=' + [...st.threads.values()].map((t) => t.id + ':' + t.status).join(',') +
-        ' semas=' + [...st.semas.entries()].map(([id, s]) => id + ':' + s.count).join(',') +
-        ' prim=' + GS.primType);
+        ' semas=' + [...st.semas.entries()].map(([id, s]) => id + ':' + s.count).join(','));
+    log('[hw] DMAC starts(ch:n)=' + dmacStarted + ' QWC(ch:n)=' + dmacQwc + ' words(ch:n)=' + dmacWords);
+    log('[hw] VIF1 words=' + (hs.vif1Words || 0) + ' commands=' + (hs.vif1Commands || 0) +
+        ' UNPACK=' + (hs.vif1UnpackCommands || 0) + ' MPG words=' + (hs.vif1MpgWords || 0) +
+        ' MSCAL=' + (hs.vif1Mscal || 0) + ' VU1 runs=' + (hs.vu1Runs || 0) + ' XGKICK=' + (hs.xgkick || 0) +
+        ' SIF DChain start/stop=' + (hs.sifDChainStarts || 0) + '/' + (hs.sifDChainStops || 0));
+    log('[hw] GIF words=' + (gs.gifWords || 0) + ' QW=' + (gs.gifQwords || 0) +
+        ' tags=' + (gs.gifTags || 0) + ' GS writes=' + (gs.gifRegisterWrites || 0) +
+        ' PRIMTYPE=' + GS.primType + ' primitivas procesadas=' + GS.primCount +
+        ' por tipo=' + JSON.stringify(gs.primitivesByType || {}));
     if (st.rpcStats && st.rpcStats.size) {
       log('[rpc] ' + [...st.rpcStats].map(([n, v]) => n + ' x' + v).join(', '));
       st.rpcStats.clear();
@@ -509,7 +524,7 @@ $('testelf').addEventListener('click', () => guard(() => {
   cpu.pc = 0x00100000;
   cpu.npc = 0x00100004;
   for (let i = 0; i < 1000 && !cpu.halted; i++) cpu.step();
-  log('  prim=' + GS.primType + ' queue=' + GS.queue.length + ' gifDone=' + GS.gifDone);
+  log('  primType=' + GS.primType + ' primCount=' + GS.primCount + ' queue=' + GS.queue.length + ' gifDone=' + GS.gifDone);
   GS.present();
 }));
 

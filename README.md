@@ -10,7 +10,7 @@ Abre `index.html` desde un servidor local o publícalo en GitHub Pages. Para pro
 node tests_node.js
 ```
 
-La página `tests.html` conserva las 18 pruebas rápidas de CPU/MMI/entrada para navegador. Los parámetros `v=163` de los scripts fuerzan la recarga de esta revisión en GitHub Pages.
+La página `tests.html` conserva las 18 pruebas rápidas de CPU/MMI/entrada para navegador. Los parámetros `v=164` de los scripts fuerzan la recarga de esta revisión en GitHub Pages.
 
 ## Componentes
 
@@ -44,4 +44,15 @@ Este proyecto sigue siendo un emulador HLE en desarrollo, no una implementación
 ## Pruebas incluidas
 
 - `tests.html`: 18/18 pruebas existentes de MMI, carga VU0, traps e input.
-- `tests_node.js`: pruebas adicionales de ELF, LL/SC, LLD/SCD, COP1, alpha GS, ISO/BIN Mode 1 y Mode 2, y lecturas CDVD de gran tamaño.
+- `tests_node.js`: 26 pruebas de ELF, LL/SC, LLD/SCD, COP1, GS/GIF, SIF DMA, DMAC/VIF1, ISO/BIN Mode 1 y Mode 2, y lecturas CDVD de gran tamaño.
+
+
+## v12.9 — Diagnóstico real de hardware y SIF DMA
+
+- Corrige la expectativa del autocontrol SLTU64: la comparación sin signo de los operandos del test debe producir 1.
+- El monitor distingue `GS.primType` de `GS.primCount` y añade contadores de DMAC, VIF1, VU1 y GIF.
+- Implementa `SifDmaStat` con la convención del SDK: devuelve un valor no negativo mientras el ID sigue ocupado y un valor negativo al completar.
+- Implementa `SifStopDma` despejando STR en SIF0/DMAC canal 5; `SifSetDChain` configura el CHCR del canal 5 en `0x184` y deja constancia del estado. La transferencia de paquetes SIF0 completa sigue pendiente.
+- Mapea registros SIF físicos y de software por separado.
+- Identifica `0x80000003` como `SIF_CMD_RESET_CMD`; se registra y se marca BOOTEND, pero no se afirma que se haya reiniciado un IOP real.
+- EndOfHeap ahora informa el PC/RA del sitio de llamada y el número de repeticiones, sin cambiar el valor legítimo devuelto por el kernel.
