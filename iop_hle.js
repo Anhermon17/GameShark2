@@ -1,8 +1,8 @@
-// iop_hle.js — IOP simulado (SIF RPC) v14.2: anti-loop CDVD + transferencias seguras
+// iop_hle.js — IOP simulado (SIF RPC) v14.4: diagnóstico de bucle EndOfHeap + SIF
 function attachIOP(cpu, kernel, log) {
   const CMD = { BIND: 0x80000009, CALL: 0x8000000A, RDATA: 0x8000000C };
   const NAMES = {
-    0x80000001: 'fileio', 0x80000003: 'iopheap', 0x80000006: 'loadfile',
+    0x80000001: 'fileio', 0x80000003: 'sifcmd/heap', 0x80000006: 'loadfile',
     0x80000100: 'pad', 0x80000101: 'pad2', 0x8000011F: 'pad2',
     0x80000400: 'mcserv', 0x80000401: 'mcserv',
     0x80000592: 'cdvd', 0x80000593: 'cdvd-s', 0x80000595: 'cdvd-n',
@@ -13,7 +13,7 @@ function attachIOP(cpu, kernel, log) {
   const pending = [];
   const sectors = new Map(), misses = new Map(), stats = new Map();
   kernel.state().rpcStats = stats;
-  let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0;
+  let modId = 1, heap = 0x100000, text = '', nextFd = 3, dmaLog = 0, heapCalls = 0;
 
   const rd = (a) => cpu.read32(a >>> 0) >>> 0;
   const wr = (a, v) => cpu.write32(a >>> 0, v >>> 0);
@@ -279,6 +279,15 @@ function attachIOP(cpu, kernel, log) {
 
   return (c) => {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
+    if (n === 0x3E) {
+      heapCalls++;
+      if (heapCalls === 200) {
+        once('heaploop', 'EndOfHeap x200 en pc=0x' + hex(c.pc) + ' ra=0x' + hex(c.get(31)));
+      }
+    }
+    if (n === 0x79) {
+      once('sifset' + a0 + ':' + c.get(5), 'SifSetReg reg=' + a0 + ' val=0x' + hex(c.get(5)));
+    }
     if (n === 0x7A && a0 === 0x80000002) return c.set(2, 1);
     if (n === 0x6E) return;
     if (n === 0x04) log('[IOP] el programa llamó a Exit(' + c.get(4) + ')');
