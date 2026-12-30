@@ -20,7 +20,7 @@ class R5900 {
     this.gpr = new Uint32Array(32 * 4);
     this.fpr = new Float32Array(32);
     this.fpi = new Int32Array(this.fpr.buffer);
-    this.fcr31 = 0; this.fpcond = false;
+    this.fcr31 = 0; this.fpcond = false; this.facc = 0;
     this.hi = 0; this.lo = 0; this.hi1 = 0; this.lo1 = 0; this.sa = 0;
     this.lastPc = 0; this.lastIns = 0;
     this.cop0 = new Uint32Array(32);
@@ -64,24 +64,40 @@ class R5900 {
     if (!this.hwLog.has(key)) { this.hwLog.add(key); console.warn('[CPU] acceso sin mapear: 0x' + hex(a)); }
     return { kind: 'hw', off: 0xF00000 };
   }
-  read8(addr) { const r = this.region(addr);
-    return r.kind === 'ram' ? this.ram[r.off] : r.kind === 'bios' ? this.bios[r.off] : this.hw[r.off]; }
-  read16(addr) { const r = this.region(addr);
-    return r.kind === 'ram' ? this.dv.getUint16(r.off, true) : r.kind === 'bios' ? this.biosDv.getUint16(r.off, true) : this.hwDv.getUint16(r.off, true); }
+  read8(addr) {
+    const r = this.region(addr);
+    return r.kind === 'ram' ? this.ram[r.off] : r.kind === 'bios' ? this.bios[r.off] : this.hw[r.off];
+  }
+  read16(addr) {
+    const r = this.region(addr);
+    return r.kind === 'ram' ? this.dv.getUint16(r.off, true) : r.kind === 'bios' ? this.biosDv.getUint16(r.off, true) : this.hwDv.getUint16(r.off, true);
+  }
   read32(addr) {
-    const a = (addr >>> 0) & 0x1FFFFFFF;
-    if (a < RAM_SIZE && (a & 3) === 0) return this.ram32[a >>> 2];
+    const v = addr >>> 0;
+    if (!(v >= 0x70000000 && v < 0x70004000)) {
+      const a = v & 0x1FFFFFFF;
+      if (a < RAM_SIZE && (a & 3) === 0) return this.ram32[a >>> 2];
+    }
     const r = this.region(addr);
     if ((r.off & 3) === 0) return r.kind === 'ram' ? this.ram32[r.off >>> 2] : r.kind === 'bios' ? this.bios32[r.off >>> 2] : this.hw32[r.off >>> 2];
     return r.kind === 'ram' ? this.dv.getUint32(r.off, true) : r.kind === 'bios' ? this.biosDv.getUint32(r.off, true) : this.hwDv.getUint32(r.off, true);
   }
-  write8(addr, v) { const r = this.region(addr);
-    if (r.kind === 'ram') this.ram[r.off] = v & 0xFF; else if (r.kind === 'hw') this.hw[r.off] = v & 0xFF; }
-  write16(addr, v) { const r = this.region(addr);
-    if (r.kind === 'ram') this.dv.setUint16(r.off, v & 0xFFFF, true); else if (r.kind === 'hw') this.hwDv.setUint16(r.off, v & 0xFFFF, true); }
+  write8(addr, v) {
+    const r = this.region(addr);
+    if (r.kind === 'ram') this.ram[r.off] = v & 0xFF;
+    else if (r.kind === 'hw') this.hw[r.off] = v & 0xFF;
+  }
+  write16(addr, v) {
+    const r = this.region(addr);
+    if (r.kind === 'ram') this.dv.setUint16(r.off, v & 0xFFFF, true);
+    else if (r.kind === 'hw') this.hwDv.setUint16(r.off, v & 0xFFFF, true);
+  }
   write32(addr, v) {
-    const a = (addr >>> 0) & 0x1FFFFFFF;
-    if (a < RAM_SIZE && (a & 3) === 0) { this.ram32[a >>> 2] = v >>> 0; return; }
+    const u = addr >>> 0;
+    if (!(u >= 0x70000000 && u < 0x70004000)) {
+      const a = u & 0x1FFFFFFF;
+      if (a < RAM_SIZE && (a & 3) === 0) { this.ram32[a >>> 2] = v >>> 0; return; }
+    }
     const r = this.region(addr);
     if (r.kind === 'ram') this.dv.setUint32(r.off, v >>> 0, true);
     else if (r.kind === 'hw') {
@@ -138,8 +154,7 @@ class R5900 {
       case 0x15: if (a !== b) this.npc = tgt; else this.annul(); break;
       case 0x16: if (a <= 0) this.npc = tgt; else this.annul(); break;
       case 0x17: if (a > 0) this.npc = tgt; else this.annul(); break;
-      case 0x18: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
-      case 0x19: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
+      case 0x18: case 0x19: this.set64(rt, this.get64(rs) + BigInt(simm)); break;
       case 0x1A: case 0x1B: case 0x2C: case 0x2D: this.unaligned(op, (a + simm) >>> 0, rt); break;
       case 0x1C: this.special2(ins, pc, rd, sh, a, b); break;
       case 0x1E: { const e = (a + simm) & ~15; for (let i = 0; i < 4; i++) { const w = this.read32(e + 4 * i); if (rt) this.gpr[rt * 4 + i] = w; } break; }
@@ -188,8 +203,7 @@ class R5900 {
       case 0x11: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; break;
       case 0x12: this.set(31, pc + 8); if (a < 0) this.npc = tgt; else this.annul(); break;
       case 0x13: this.set(31, pc + 8); if (a >= 0) this.npc = tgt; else this.annul(); break;
-      case 0x18: this.sa = a & 15; break;
-      case 0x19: this.sa = a & 15; break;
+      case 0x18: case 0x19: this.sa = a & 15; break;
       default: break;
     }
   }
@@ -209,8 +223,7 @@ class R5900 {
       case 0x0C:
         if (!this.syscall) throw new Error('SYSCALL sin manejador en PC 0x' + hex(pc));
         this.syscall(this); break;
-      case 0x0D: break;
-      case 0x0F: break;
+      case 0x0D: case 0x0F: break;
       case 0x10: this.set(rd, this.hi); break;
       case 0x11: this.hi = a; break;
       case 0x12: this.set(rd, this.lo); break;
@@ -219,23 +232,28 @@ class R5900 {
         const x = this.get64(rt), n = BigInt(a & 63), f = ins & 63;
         this.set64(rd, f === 0x14 ? x << n : f === 0x16 ? x >> n : BigInt.asIntN(64, x) >> n); break;
       }
-      case 0x18: { const p = BigInt(a) * BigInt(b);
-        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break; }
-      case 0x19: { const p = BigInt(a >>> 0) * BigInt(b >>> 0);
-        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break; }
+      case 0x18: {
+        const p = BigInt(a) * BigInt(b);
+        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break;
+      }
+      case 0x19: {
+        const p = BigInt(a >>> 0) * BigInt(b >>> 0);
+        this.lo = Number(BigInt.asIntN(32, p)); this.hi = Number(BigInt.asIntN(32, p >> 32n)); this.set(rd, this.lo); break;
+      }
       case 0x1A: if (b !== 0) { this.lo = (a / b) | 0; this.hi = (a % b) | 0; } else { this.lo = a < 0 ? 1 : -1; this.hi = a; } break;
-      case 0x1B: if (b !== 0) { const x = a >>> 0, y = b >>> 0;
-        this.lo = Math.floor(x / y) | 0; this.hi = (x % y) | 0; } else { this.lo = -1; this.hi = a; } break;
+      case 0x1B: if (b !== 0) { const x = a >>> 0, y = b >>> 0; this.lo = Math.floor(x / y) | 0; this.hi = (x % y) | 0; } else { this.lo = -1; this.hi = a; } break;
       case 0x20: case 0x21: this.set(rd, a + b); break;
       case 0x22: case 0x23: this.set(rd, a - b); break;
       case 0x24: case 0x25: case 0x26: case 0x27: {
         const f = ins & 63;
-        for (let i = 0; i < 2; i++) { const x = this.gpr[rs * 4 + i], y = this.gpr[rt * 4 + i];
-          if (rd) this.gpr[rd * 4 + i] = f === 0x24 ? x & y : f === 0x25 ? x | y : f === 0x26 ? x ^ y : ~(x | y); }
+        for (let i = 0; i < 2; i++) {
+          const x = this.gpr[rs * 4 + i], y = this.gpr[rt * 4 + i];
+          if (rd) this.gpr[rd * 4 + i] = f === 0x24 ? x & y : f === 0x25 ? x | y : f === 0x26 ? x ^ y : ~(x | y);
+        }
         break;
       }
-      case 0x2A: this.set(rd, BigInt.asIntN(64, this.get64(rs)) < BigInt.asIntN(64, this.get64(rt)) ? 1 : 0); break; // SLT 64-bit
-      case 0x2B: this.set(rd, this.get64(rs) < this.get64(rt) ? 1 : 0); break; // SLTU 64-bit
+      case 0x2A: this.set(rd, BigInt.asIntN(64, this.get64(rs)) < BigInt.asIntN(64, this.get64(rt)) ? 1 : 0); break;
+      case 0x2B: this.set(rd, this.get64(rs) < this.get64(rt) ? 1 : 0); break;
       case 0x2C: case 0x2D: this.set64(rd, this.get64(rs) + this.get64(rt)); break;
       case 0x2E: case 0x2F: this.set64(rd, this.get64(rs) - this.get64(rt)); break;
       case 0x38: case 0x3C: this.set64(rd, this.get64(rt) << BigInt(sh + (ins & 4 ? 32 : 0))); break;
@@ -246,18 +264,26 @@ class R5900 {
   }
   special2(ins, pc, rd, sh, a, b) {
     switch (ins & 63) {
-      case 0x00: { const acc = (BigInt(this.hi) << 32n) | BigInt(this.lo >>> 0);
+      case 0x00: {
+        const acc = (BigInt(this.hi) << 32n) | BigInt(this.lo >>> 0);
         const r = BigInt.asIntN(64, acc + BigInt(a) * BigInt(b));
-        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break; }
-      case 0x01: { const acc = (BigInt(this.hi >>> 0) << 32n) | BigInt(this.lo >>> 0);
+        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break;
+      }
+      case 0x01: {
+        const acc = (BigInt(this.hi >>> 0) << 32n) | BigInt(this.lo >>> 0);
         const r = BigInt.asUintN(64, acc + BigInt(a >>> 0) * BigInt(b >>> 0));
-        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break; }
-      case 0x04: { const acc = (BigInt(this.hi) << 32n) | BigInt(this.lo >>> 0);
+        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break;
+      }
+      case 0x04: {
+        const acc = (BigInt(this.hi) << 32n) | BigInt(this.lo >>> 0);
         const r = BigInt.asIntN(64, acc - BigInt(a) * BigInt(b));
-        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break; }
-      case 0x05: { const acc = (BigInt(this.hi >>> 0) << 32n) | BigInt(this.lo >>> 0);
+        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break;
+      }
+      case 0x05: {
+        const acc = (BigInt(this.hi >>> 0) << 32n) | BigInt(this.lo >>> 0);
         const r = BigInt.asUintN(64, acc - BigInt(a >>> 0) * BigInt(b >>> 0));
-        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break; }
+        this.lo = Number(BigInt.asIntN(32, r)); this.hi = Number(BigInt.asIntN(32, r >> 32n)); break;
+      }
       case 0x20: this.set(rd, Math.clz32(a)); break;
       case 0x21: this.set(rd, Math.clz32(~a)); break;
       case 0x22: this.lo = (a * b) | 0; this.hi = 0; break;
@@ -271,7 +297,6 @@ class R5900 {
       case 0x10: {
         if ((ins & 0x3F) === 0x18) {
           const epc = this.cop0[14] >>> 0;
-          // ERET no tiene hueco de retardo
           if (epc !== 0 && (epc & 0x1FFFFFFF) >= 0x04) { this.pc = epc; this.npc = (epc + 4) >>> 0; }
         }
         break;
@@ -297,7 +322,7 @@ class R5900 {
   }
   cop1Arith(ins, pc, rs, rt, rd, sh) {
     const fn = ins & 0x3F, a = this.fpr[rt], b = this.fpr[rd];
-    if (rs === 0x14) { if (fn === 0x20) this.fpr[sh] = this.fpi[rd]; return; }
+    if (rs === 0x14) { if (fn === 0x20) this.fset(sh, this.fpi[rd]); return; }
     switch (fn) {
       case 0x00: this.fset(sh, a + b); break;
       case 0x01: this.fset(sh, b - a); break;
@@ -312,16 +337,16 @@ class R5900 {
       case 0x0A: case 0x0E: this.fset(sh, Math.ceil(b)); break;
       case 0x0B: case 0x0F: this.fset(sh, Math.floor(b)); break;
       case 0x20: case 0x21: case 0x22: this.fset(sh, b); break;
-      case 0x16: this.fset(sh, a !== 0 ? b / Math.sqrt(Math.abs(a)) : 0); break; // RSQRT
-      case 0x18: this.facc = Math.fround(b + a); break; // ADDA
-      case 0x19: this.facc = Math.fround(b - a); break; // SUBA
-      case 0x1A: this.facc = Math.fround(b * a); break; // MULA
-      case 0x1C: this.fset(sh, this.facc + Math.fround(b * a)); break; // MADD
-      case 0x1D: this.fset(sh, this.facc - Math.fround(b * a)); break; // MSUB
-      case 0x1E: this.facc = Math.fround(this.facc + Math.fround(b * a)); break; // MADDA
-      case 0x1F: this.facc = Math.fround(this.facc - Math.fround(b * a)); break; // MSUBA
-      case 0x28: this.fset(sh, Math.max(b, a)); break; // MAX
-      case 0x29: this.fset(sh, Math.min(b, a)); break; // MIN
+      case 0x16: this.fset(sh, a !== 0 ? b / Math.sqrt(Math.abs(a)) : 0); break;
+      case 0x18: this.facc = Math.fround(b + a); break;
+      case 0x19: this.facc = Math.fround(b - a); break;
+      case 0x1A: this.facc = Math.fround(b * a); break;
+      case 0x1C: this.fset(sh, this.facc + Math.fround(b * a)); break;
+      case 0x1D: this.fset(sh, this.facc - Math.fround(b * a)); break;
+      case 0x1E: this.facc = Math.fround(this.facc + Math.fround(b * a)); break;
+      case 0x1F: this.facc = Math.fround(this.facc - Math.fround(b * a)); break;
+      case 0x28: this.fset(sh, Math.max(b, a)); break;
+      case 0x29: this.fset(sh, Math.min(b, a)); break;
       case 0x24: this.fpi[sh] = Math.max(-0x80000000, Math.min(0x7FFFFFFF, Math.trunc(b))); break;
       case 0x30: this.fpcond = false; break;
       case 0x32: this.fpcond = b === a; break;
@@ -395,6 +420,7 @@ function loadELF(cpu, buf) {
     const dst = vaddr & 0x1FFFFFFF;
     if (dst + memsz > RAM_SIZE) throw new Error('Segmento fuera de la RAM: 0x' + hex(vaddr));
     cpu.ram.set(new Uint8Array(buf, off, filesz), dst);
+    if (memsz > filesz) cpu.ram.fill(0, dst + filesz, dst + memsz);
   }
   cpu.reset(entry);
   return entry;
