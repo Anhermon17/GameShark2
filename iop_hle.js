@@ -144,6 +144,8 @@ function attachIOP(cpu, kernel, log) {
 
   function finish(c, pkt, client) {
     wr(pkt, 0); // psend = 0: paquete completado
+    // Liberar el paquete (rec_id en +16); si no, la biblioteca se queda sin paquetes
+    if ((rd(pkt + 20) & 0x1FFFFFFF) === (pkt & 0x1FFFFFFF)) wr(pkt + 16, 0);
     // SifRpcClientData: end_function en +28, end_param en +32
     const end = client ? rd(client + 28) : 0;
     if (end >= 0x80000 && end < 0x02000000 && !(end & 3)) {
@@ -227,6 +229,8 @@ function attachIOP(cpu, kernel, log) {
     }
     return false;
   }
+
+  log('[IOP] versión 16.1');
 
   return (c) => {
     const n = Math.abs(c.get(3)), a0 = c.get(4) >>> 0;
