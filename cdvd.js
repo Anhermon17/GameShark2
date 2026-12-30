@@ -1,10 +1,15 @@
-// cdvd.js — Lector ISO9660/UDF + precarga por pedazos para PS2
+// cdvd.js — Lector ISO9660/UDF + precarga segura por pedazos para PS2
 const CDVD = {
   file: null, size: 0, sectorSize: 2048, sectorOffset: 0,
   files: new Map(), cache: new Map(), bootPath: '', loaded: false, log: null,
 
   normalize(p) {
-    return String(p || '').replace(/^[a-z0-9]+:/i, '').replace(/\\/g, '/').replace(/;.*$/, '').replace(/^\/+/, '').toUpperCase();
+    return String(p || '')
+      .replace(/^[a-z0-9]+:/i, '')
+      .replace(/\\/g, '/')
+      .replace(/;.*$/, '')
+      .replace(/^\/+/, '')
+      .toUpperCase();
   },
 
   async readSlice(off, len) {
@@ -28,14 +33,19 @@ const CDVD = {
   },
 
   async readSectorsSafe(lba, count) {
-    const n = Math.max(1, Math.min(count | 0, 2048));
-    const out = new Uint8Array(n * 2048);
+    const n = Math.max(1, Math.min(Number(count) || 1, 2048));
+    const maxLen = n * 2048;
+    const out = new Uint8Array(maxLen);
+    let written = 0;
     for (let i = 0; i < n; i++) {
       const sec = await this.readSector((lba >>> 0) + i);
-      if (!sec) return i === 0 ? null : out.subarray(0, i * 2048);
-      out.set(sec, i * 2048);
+      if (!sec) break;
+      const copyLen = Math.min(sec.length, 2048, maxLen - written);
+      out.set(sec.subarray(0, copyLen), written);
+      written += copyLen;
     }
-    return out;
+    if (!written) return null;
+    return written === maxLen ? out : out.slice(0, written);
   },
 
   async detectFormat() {
@@ -59,7 +69,8 @@ const CDVD = {
 
   async walkDir(lba, size, prefix = '', depth = 0) {
     if (depth > 8 || !lba || !size) return;
-    const bytes = await this.readSectorsSafe(lba, Math.ceil(size / 2048));
+    const sectors = Math.max(1, Math.min(Math.ceil(size / 2048), 2048));
+    const bytes = await this.readSectorsSafe(lba, sectors);
     if (!bytes) return;
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let pos = 0;
@@ -122,9 +133,18 @@ const CDVD = {
       return null;
     }
     this.log(`[CDVD] leyendo ${key} (${Math.ceil(entry.size / 1024)} KB) por pedazos...`);
-    const bytes = await this.readSectorsSafe(entry.lba, Math.ceil(entry.size / 2048));
-    if (!bytes) return null;
-    entry.data = bytes.slice(0, entry.size);
+    const totalSectors = Math.ceil(entry.size / 2048);
+    const out = new Uint8Array(entry.size);
+    let offset = 0;
+    for (let s = 0; s < totalSectors; s += 2048) {
+      const chunkSectors = Math.min(2048, totalSectors - s);
+      const bytes = await this.readSectorsSafe(entry.lba + s, chunkSectors);
+      if (!bytes) return null;
+      const copyLen = Math.min(bytes.length, out.length - offset);
+      out.set(bytes.subarray(0, copyLen), offset);
+      offset += copyLen;
+    }
+    entry.data = out;
     return entry.data;
   },
 
@@ -139,7 +159,8 @@ const CDVD = {
     this.log('[CDVD] BOOT2 = ' + m[1].trim());
     const elfBytes = await this.preload(this.bootPath, 16 * 1024 * 1024);
     if (!elfBytes) throw new Error('No se pudo leer ' + this.bootPath);
-    const entry = loadELF(cpu, elfBytes.buffer);
+    const ab = elfBytes.buffer.slice(elfBytes.byteOffset, elfBytes.byteOffset + elfBytes.byteLength);
+    const entry = loadELF(cpu, ab);
     this.log('[CDVD] ELF del juego cargado. Entry: 0x' + hex(entry));
     return entry;
   },
